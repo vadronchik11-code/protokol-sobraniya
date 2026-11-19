@@ -1,0 +1,45 @@
+# Приватное — не должно уехать ни в репозиторий, ни в сборку для друзей
+credentials.json
+client_secret.json
+token.json
+settings.local.json
+llm_config.json
+
+# Записи встреч
+sessions/
+
+# Модели (340 МБ, скачиваются сами при первом запуске)
+models/
+
+# Сборка
+dist/
+build/
+installer/
+*.spec.bak
+log.txt
+
+.venv/
+__pycache__/
+*.pyc
+
+# Профили организаций: имена, промты и словари — не для репозитория
+profiles/
+profiles_export/
+
+# Ключи сервисных аккаунтов Google (в любом названии файла)
+studcouncilsystem-*.json
+*-service-account*.json
+russian_trusted_root_ca.crt
+
+# Пресеты и словари организаций, словарь старых версий
+presets/
+glossary.txt
+preset_profile.json
+
+# Окружение разработки и служебное
+.claude/
+.impeccable/review/
+.impeccable/mocks/
+.impeccable/questions/
+*.bak
+

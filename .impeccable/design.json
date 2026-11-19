@@ -1,0 +1,179 @@
+{
+  "schemaVersion": 2,
+  "generatedAt": "2026-11-17T12:00:00Z",
+  "title": "Design System: Протокол собрания",
+  "extensions": {
+    "platformNote": "Native PySide6 desktop app. Tokens are hex constants and QSS in app/ui/theme.py, custom painting in app/ui/widgets.py; the snippets below are web renderings of those values for the panel.",
+    "colorMeta": {
+      "ink-rail": { "role": "neutral", "displayName": "Rail Black-Blue", "canonical": "#070E24", "tonalRamp": ["#030812", "#070E24", "#0B1533", "#101C42", "#172857", "#22356C", "#3C508C", "#6A7DB0"] },
+      "ink-canvas": { "role": "neutral", "displayName": "Canvas Midnight", "canonical": "#0B1533", "tonalRamp": ["#050A1A", "#070E24", "#0B1533", "#101C42", "#172857", "#22356C", "#3C508C", "#6A7DB0"] },
+      "ink-panel": { "role": "neutral", "displayName": "Panel Blue", "canonical": "#101C42", "tonalRamp": ["#070E24", "#0B1533", "#101C42", "#172857", "#22356C", "#2F4582", "#4A5F9C", "#7A8DBE"] },
+      "ink-raised": { "role": "neutral", "displayName": "Raised Blue", "canonical": "#172857", "tonalRamp": ["#0B1533", "#101C42", "#172857", "#22356C", "#2F4582", "#4A5F9C", "#7A8DBE", "#A9B6D8"] },
+      "rule": { "role": "neutral", "displayName": "Rule", "canonical": "#22356C", "tonalRamp": ["#101C42", "#172857", "#22356C", "#2F4582", "#4A5F9C", "#6A7DB0", "#9DAAD0", "#C5CEE6"] },
+      "rule-soft": { "role": "neutral", "displayName": "Rule Soft", "canonical": "#182853", "tonalRamp": ["#0B1533", "#101C42", "#182853", "#22356C", "#2F4582", "#4A5F9C", "#7685B3", "#9DAAD0"] },
+      "porcelain": { "role": "neutral", "displayName": "Porcelain", "canonical": "#EEF2FA", "tonalRamp": ["#4A5578", "#6A7597", "#8A94B3", "#AAB3CE", "#C5CCE0", "#D9DEEC", "#E6EAF5", "#EEF2FA"] },
+      "porcelain-muted": { "role": "neutral", "displayName": "Porcelain Muted", "canonical": "#9DAAD0", "tonalRamp": ["#3A4670", "#4F5D8A", "#6574A3", "#7C8BBA", "#9DAAD0", "#B4BEDC", "#CAD1E6", "#DFE3F1"] },
+      "porcelain-dim": { "role": "neutral", "displayName": "Porcelain Dim", "canonical": "#7685B3", "tonalRamp": ["#2A345A", "#3D4A78", "#4F5F92", "#6272A5", "#7685B3", "#93A0C6", "#B0BAD7", "#CDD3E6"] },
+      "scarlet": { "role": "primary", "displayName": "Scarlet Line (Ведущий / failure)", "canonical": "#FF5A4F", "tonalRamp": ["#3B1210", "#6B1F1B", "#9C2C26", "#C93A31", "#FF5A4F", "#FF8279", "#FFA9A3", "#FFD3CF"] },
+      "scarlet-deep": { "role": "primary", "displayName": "Scarlet Deep (unused)", "canonical": "#C93A31", "tonalRamp": ["#2E0E0C", "#521815", "#76211D", "#9C2C26", "#C93A31", "#E0675F", "#EE9792", "#F8C9C6"] },
+      "cobalt": { "role": "secondary", "displayName": "Cobalt Line (Собеседники / focus)", "canonical": "#5B93FF", "tonalRamp": ["#0F2047", "#193775", "#2450A8", "#3A6FE0", "#5B93FF", "#85AEFF", "#ADC8FF", "#D6E3FF"] },
+      "amber": { "role": "tertiary", "displayName": "Amber Delay", "canonical": "#FFB830", "tonalRamp": ["#2A2310", "#4D3C0E", "#7A5E10", "#B38720", "#FFB830", "#FFC85F", "#FFDA91", "#FFEDC8"] },
+      "green": { "role": "tertiary", "displayName": "Green Service", "canonical": "#34D17F", "tonalRamp": ["#0C2E1E", "#13503A", "#1B7752", "#25A065", "#34D17F", "#6BE0A2", "#9FEBC2", "#CFF5E1"] }
+    },
+    "typographyMeta": {
+      "display": { "displayName": "Timer", "purpose": "The recording timer only (Bahnschrift 24pt medium)." },
+      "headline": { "displayName": "Screen title", "purpose": "Запись, История, Настройки (20pt semibold)." },
+      "title": { "displayName": "Section title", "purpose": "Panel and settings section headings (13.5pt semibold; 11pt for sub-sections)." },
+      "body": { "displayName": "UI body", "purpose": "Default chrome text, buttons, table cells, list rows (10.5pt)." },
+      "transcript": { "displayName": "Transcript", "purpose": "The editable live protocol in Segoe UI Variable Text 12pt; speaker prefixes semibold in channel ink." },
+      "hint": { "displayName": "Hint", "purpose": "Explanatory paragraphs in Segoe UI Variable Text 10pt, Porcelain Muted." },
+      "label": { "displayName": "Label", "purpose": "Diagram channel names, readouts, minute stations, rail footer (8.5 to 11.5pt Bahnschrift)." }
+    },
+    "shadows": [],
+    "elevationNote": "No shadows. Depth is tonal: rail #070E24, canvas #0B1533, panel #101C42, raised #172857, with 1px Rule hairlines. The only lift is a 5px, 8% porcelain halo behind the record ring on hover.",
+    "motion": [
+      { "name": "line-lay", "value": "700ms QEasingCurve.OutExpo", "purpose": "The line is laid from start to 'now' when recording begins. The one authored moment." },
+      { "name": "toggle-knob", "value": "160ms QEasingCurve.OutCubic", "purpose": "Toggle knob and fill travel." },
+      { "name": "level-poll", "value": "200ms", "purpose": "Level samples pushed to the diagram swell; not an easing, a sampling interval." }
+    ],
+    "breakpoints": [
+      { "name": "window-min", "value": "1080x660" },
+      { "name": "rail-default", "value": "168px" },
+      { "name": "rail-compact", "value": "72px (defined, not wired to a breakpoint)" },
+      { "name": "history-detail-panel", "value": "336px" }
+    ]
+  },
+  "components": [
+    {
+      "name": "Primary Button",
+      "kind": "button",
+      "refersTo": "button-primary",
+      "description": "Porcelain-filled single main action per region (final pass, short protocol, OK).",
+      "html": "<button class=\"ds-btn-primary\">Сделать краткий протокол</button>",
+      "css": ".ds-btn-primary { background: #EEF2FA; color: #070E24; border: 1px solid #EEF2FA; border-radius: 4px; padding: 10px 20px; font-family: Bahnschrift, 'Segoe UI', sans-serif; font-size: 14px; font-weight: 600; cursor: pointer; } .ds-btn-primary:hover { background: #FFFFFF; border-color: #FFFFFF; } .ds-btn-primary:active { background: #C9D2EA; } .ds-btn-primary:focus-visible { outline: none; border-color: #5B93FF; }"
+    },
+    {
+      "name": "Default Button",
+      "kind": "button",
+      "refersTo": "button-default",
+      "description": "Standard bordered secondary action on panel blue.",
+      "html": "<button class=\"ds-btn\">Папка</button>",
+      "css": ".ds-btn { background: #101C42; color: #EEF2FA; border: 1px solid #22356C; border-radius: 4px; padding: 8px 16px; font-family: Bahnschrift, 'Segoe UI', sans-serif; font-size: 14px; font-weight: 500; cursor: pointer; } .ds-btn:hover { background: #172857; border-color: #7685B3; } .ds-btn:active { background: #070E24; } .ds-btn:focus-visible { outline: none; border-color: #5B93FF; }"
+    },
+    {
+      "name": "Quiet Button",
+      "kind": "button",
+      "refersTo": "button-quiet",
+      "description": "Transparent tertiary action such as Источники.",
+      "html": "<button class=\"ds-btn-quiet\">Источники</button>",
+      "css": ".ds-btn-quiet { background: transparent; color: #9DAAD0; border: 1px solid transparent; border-radius: 4px; padding: 6px 10px; font-family: Bahnschrift, 'Segoe UI', sans-serif; font-size: 14px; font-weight: 500; cursor: pointer; } .ds-btn-quiet:hover { background: #101C42; color: #EEF2FA; } .ds-btn-quiet:focus-visible { outline: none; border-color: #5B93FF; }"
+    },
+    {
+      "name": "Text Field",
+      "kind": "input",
+      "refersTo": "input-field",
+      "description": "Recessed rail-black field with hairline border and cobalt focus.",
+      "html": "<input class=\"ds-input\" value=\"Лев\" />",
+      "css": ".ds-input { background: #070E24; color: #EEF2FA; border: 1px solid #22356C; border-radius: 4px; padding: 8px 12px; font-family: Bahnschrift, 'Segoe UI', sans-serif; font-size: 14px; } .ds-input:hover { border-color: #7685B3; } .ds-input:focus-visible { outline: none; border-color: #5B93FF; }"
+    },
+    {
+      "name": "Record Button",
+      "kind": "custom",
+      "refersTo": "record-button",
+      "description": "Interchange circle: porcelain ring around a scarlet core; one control for start and stop.",
+      "html": "<button class=\"ds-record\"><span class=\"ds-record-ring\"><svg width=\"52\" height=\"52\" viewBox=\"0 0 52 52\"><circle cx=\"26\" cy=\"26\" r=\"24.4\" fill=\"#0B1533\" stroke=\"#EEF2FA\" stroke-width=\"3.2\"/><circle cx=\"26\" cy=\"26\" r=\"14\" fill=\"#FF5A4F\"/></svg></span><span>Начать запись</span></button>",
+      "css": ".ds-record { display: inline-flex; align-items: center; gap: 14px; height: 64px; min-width: 250px; padding: 0 16px 0 6px; background: transparent; border: 0; border-radius: 6px; color: #EEF2FA; font-family: Bahnschrift, 'Segoe UI', sans-serif; font-size: 16.5px; font-weight: 600; cursor: pointer; } .ds-record-ring { display: inline-flex; border-radius: 50%; } .ds-record:hover .ds-record-ring { background: rgba(238,242,250,0.08); } .ds-record:focus-visible { outline: 1.5px solid #5B93FF; }"
+    },
+    {
+      "name": "Source Chip",
+      "kind": "chip",
+      "refersTo": "source-chip",
+      "description": "A channel source: ink dot, label, device name. Amber when no device is chosen.",
+      "html": "<div class=\"ds-chip\"><i class=\"ds-chip-dot\"></i><span class=\"ds-chip-title\">микрофон</span><b>SteelSeries Sonar</b></div>",
+      "css": ".ds-chip { display: inline-flex; align-items: center; gap: 10px; height: 32px; padding: 0 12px; background: #101C42; border: 1px solid #22356C; border-radius: 4px; font-family: Bahnschrift, 'Segoe UI', sans-serif; font-size: 13px; color: #EEF2FA; } .ds-chip-dot { width: 9px; height: 9px; border-radius: 50%; background: #FF5A4F; } .ds-chip-title { color: #9DAAD0; font-size: 12.5px; } .ds-chip b { font-weight: 600; }"
+    },
+    {
+      "name": "Nav Station",
+      "kind": "nav",
+      "refersTo": "nav-rail",
+      "description": "Rail stations on a vertical line; the active one is an interchange (porcelain ring, filled disc).",
+      "html": "<nav class=\"ds-rail\"><div class=\"ds-st ds-st-on\"><svg width=\"20\" height=\"20\"><circle cx=\"10\" cy=\"10\" r=\"8\" fill=\"#EEF2FA\" stroke=\"#EEF2FA\" stroke-width=\"2.4\"/><circle cx=\"10\" cy=\"10\" r=\"3\" fill=\"#070E24\"/></svg>Запись</div><div class=\"ds-st\"><svg width=\"20\" height=\"20\"><circle cx=\"10\" cy=\"10\" r=\"6.5\" fill=\"#070E24\" stroke=\"#7685B3\" stroke-width=\"2.2\"/></svg>История</div></nav>",
+      "css": ".ds-rail { background: #070E24; width: 168px; padding: 12px 10px; font-family: Bahnschrift, 'Segoe UI', sans-serif; font-size: 15px; } .ds-st { display: flex; align-items: center; gap: 14px; height: 44px; padding: 0 12px; border-radius: 8px; color: #9DAAD0; cursor: pointer; } .ds-st:hover { background: rgba(238,242,250,0.04); } .ds-st-on { background: rgba(238,242,250,0.07); color: #EEF2FA; font-weight: 600; } .ds-st:focus-visible { outline: 1.5px solid #5B93FF; }"
+    },
+    {
+      "name": "Line Track",
+      "kind": "custom",
+      "refersTo": "record-button",
+      "description": "One channel of the line diagram: label, tag dot, dotted route, solid laid line, minute station and 'now' interchange.",
+      "html": "<div class=\"ds-track\"><div class=\"ds-track-label\"><b>Ведущий</b><span>слышно</span></div><svg width=\"360\" height=\"54\" viewBox=\"0 0 360 54\"><line x1=\"4\" y1=\"27\" x2=\"60\" y2=\"27\" stroke=\"#22356C\" stroke-width=\"3\" stroke-dasharray=\"1 7\" stroke-linecap=\"round\"/><line x1=\"60\" y1=\"27\" x2=\"340\" y2=\"27\" stroke=\"#FF5A4F\" stroke-width=\"3\" stroke-linecap=\"round\"/><circle cx=\"180\" cy=\"27\" r=\"4\" fill=\"#0B1533\" stroke=\"#EEF2FA\" stroke-width=\"1.8\"/><circle cx=\"346\" cy=\"27\" r=\"7\" fill=\"#0B1533\" stroke=\"#EEF2FA\" stroke-width=\"2.4\"/><circle cx=\"346\" cy=\"27\" r=\"3\" fill=\"#FF5A4F\"/></svg></div>",
+      "css": ".ds-track { display: flex; align-items: center; gap: 12px; font-family: Bahnschrift, 'Segoe UI', sans-serif; } .ds-track-label { width: 120px; display: flex; flex-direction: column; } .ds-track-label b { font-size: 15px; font-weight: 600; color: #EEF2FA; } .ds-track-label span { font-size: 12px; color: #34D17F; }"
+    },
+    {
+      "name": "Device Row",
+      "kind": "custom",
+      "refersTo": "input-field",
+      "description": "Device list row: station mark, name, quiet audio API; chosen rows get the channel's ink.",
+      "html": "<div class=\"ds-dev ds-dev-on\"><svg width=\"20\" height=\"20\"><circle cx=\"10\" cy=\"10\" r=\"6.5\" fill=\"#FF5A4F\" stroke=\"#EEF2FA\" stroke-width=\"2\"/><circle cx=\"10\" cy=\"10\" r=\"2.4\" fill=\"#070E24\"/></svg><span>Microphone (SteelSeries Sonar)</span><small>WASAPI</small></div>",
+      "css": ".ds-dev { display: flex; align-items: center; gap: 12px; height: 40px; padding: 0 10px; border-radius: 6px; font-family: Bahnschrift, 'Segoe UI', sans-serif; font-size: 14px; color: #9DAAD0; } .ds-dev:hover { background: #101C42; color: #EEF2FA; } .ds-dev-on { background: rgba(255,90,79,0.16); color: #EEF2FA; font-weight: 600; } .ds-dev small { margin-left: auto; font-size: 12px; font-weight: 400; color: #7685B3; }"
+    },
+    {
+      "name": "Warning Banner",
+      "kind": "card",
+      "refersTo": "transcript-sheet",
+      "description": "Inline notice: amber wash for a delay, scarlet wash for a failure.",
+      "html": "<div class=\"ds-banner\"><svg width=\"22\" height=\"22\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"#FFB830\" stroke-width=\"1.8\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><path d=\"M12 4 21 19.5H3Z\"/><path d=\"M12 10v4\"/></svg><span>Собеседники молчат больше минуты.</span></div>",
+      "css": ".ds-banner { display: flex; gap: 12px; align-items: flex-start; padding: 10px 14px; background: #2A2310; border: 1px solid #6B5416; border-radius: 4px; color: #EEF2FA; font-family: 'Segoe UI Variable Text', 'Segoe UI', sans-serif; font-size: 13.5px; }"
+    },
+    {
+      "name": "Toggle",
+      "kind": "custom",
+      "refersTo": "input-field",
+      "description": "44 by 24 pill; green when on.",
+      "html": "<button class=\"ds-toggle ds-toggle-on\" role=\"switch\" aria-checked=\"true\"><i></i></button>",
+      "css": ".ds-toggle { position: relative; width: 44px; height: 24px; border-radius: 12px; border: 1.5px solid #22356C; background: #070E24; cursor: pointer; padding: 0; transition: background 160ms cubic-bezier(0.33,1,0.68,1); } .ds-toggle i { position: absolute; top: 3px; left: 4px; width: 16px; height: 16px; border-radius: 50%; background: #9DAAD0; transition: left 160ms cubic-bezier(0.33,1,0.68,1); } .ds-toggle-on { background: #34D17F; } .ds-toggle-on i { left: 22px; background: #070E24; } .ds-toggle:focus-visible { outline: none; border-color: #5B93FF; }"
+    }
+  ],
+  "narrative": {
+    "northStar": "The Service Map",
+    "overview": "The two audio channels of a meeting are two lines of a night-time transit diagram. The host's microphone runs as a scarlet line, everyone else as a cobalt one, over a midnight-blue enamel ground, with porcelain-white labels and ticks. The recording screen is a live service map of the call, not a form with meters: the line is laid from the start of the recording up to \"now\", its stroke swells with level, and a station appears every minute. A silent line turns amber at once, and the app says so in words as well as colour.\n\nThe system is dark, calm and dense with information, built for a window that stays open beside a video call. The transcript is the product and gets the space; chrome is enamel-flat, hairline-ruled and quiet. Colour is a signal system, not decoration: four line inks carry all meaning and nothing else on screen is coloured.\n\nThe world rejects the grey tkinter shell and the generic Fluent-clone dark theme. It is native Windows PySide6: tokens live in app/ui/theme.py, and the signature elements are custom-painted in app/ui/widgets.py.",
+    "keyCharacteristics": [
+      "Midnight-blue ground scale (five steps) with porcelain text tinted toward the ground, never neutral grey.",
+      "Four line inks only: scarlet, cobalt, amber, green. Each has one fixed meaning.",
+      "Interchange circle (ring around a disc) is the one recurring signature: active nav station, record button, 'now' station, chosen device.",
+      "Bahnschrift for all chrome and numerals; Segoe UI Variable Text for transcript and long hints.",
+      "Flat tonal layering, no shadows; hairline rules separate regions.",
+      "Dark theme only (open decision)."
+    ],
+    "rules": [
+      { "name": "The Four Inks Rule", "body": "Scarlet, cobalt, amber and green are the only hues on screen. Each carries one meaning (host, others, delayed, ok), and nothing else is coloured. A new feature gets a word or a porcelain mark, never a fifth ink.", "section": "colors" },
+      { "name": "The Never Colour Alone Rule", "body": "State is always a mark plus a word. Colour reinforces; it never stands alone.", "section": "colors" },
+      { "name": "The Tinted Porcelain Rule", "body": "Text is porcelain white tinted toward the blue ground (#EEF2FA, #9DAAD0, #7685B3). Pure white appears only as the primary button's hover state.", "section": "colors" },
+      { "name": "The Signage Voice Rule", "body": "Chrome, numerals and station names are Bahnschrift; prose people read or type is Segoe UI Variable Text.", "section": "typography" },
+      { "name": "The Flat Enamel Rule", "body": "Surfaces are flat at rest and flat on hover; hover is a step up the ground scale or a border shift to Porcelain Dim, never a shadow.", "section": "elevation" }
+    ],
+    "dos": [
+      "Do use only the four inks (scarlet #FF5A4F, cobalt #5B93FF, amber #FFB830, green #34D17F) for colour, each with its fixed meaning.",
+      "Do pair every state with a mark and a word; keep the silent-channel amber-and-dashed treatment loud.",
+      "Do put new stations, markers and selections in the interchange vocabulary: ring plus disc, round-capped strokes.",
+      "Do draw icons in code at 1.8 stroke with round caps; keep them one weight.",
+      "Do build depth by stepping the ground scale (rail, canvas, panel, raised) and by 1px hairlines.",
+      "Do give the transcript the leftover space and keep it in Segoe UI Variable Text.",
+      "Do use Bahnschrift for chrome and numerals, in points so Windows DPI scaling applies."
+    ],
+    "donts": [
+      "Don't introduce a fifth hue or tint a surface with scarlet, cobalt, amber or green except the two banner washes.",
+      "Don't use drop shadows, glows or glass blur; hover is a ground-scale step or a border shift.",
+      "Don't use glyph characters or emoji as icons.",
+      "Don't let the primary button's porcelain fill appear more than once per region.",
+      "Don't rely on colour alone for state.",
+      "Don't add motion beyond the line-laying, toggle and level swell; no loops, pulses or decorative animation during a call.",
+      "Don't drift to the grey tkinter or generic Fluent-clone look: no neutral greys, no pure-black ground."
+    ],
+    "knownGaps": [
+      "No 45/90-degree geometry or transit device on История and Настройки (finish-review ceiling note, open).",
+      "Dark theme only; a light variant is an open decision.",
+      "Spacing is not strictly 8-px; 10, 12, 14, 28px and 6, 7, 11px paddings appear.",
+      "Some values are QSS literals outside the token constants (banner colours, #14234D row hover, #FFFFFF and #C9D2EA primary states); SCARLET_DEEP is unused; the 72px compact rail is not wired."
+    ]
+  }
+}
