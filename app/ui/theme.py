@@ -249,6 +249,21 @@ QScrollBar::add-line, QScrollBar::sub-line {{ width: 0; height: 0; }}
 QScrollBar::add-page, QScrollBar::sub-page {{ background: transparent; }}
 QAbstractScrollArea#Plain {{ border: none; background: transparent; }}
 
+/* ---- sliders ---- */
+QSlider::groove:horizontal {{ height: 4px; background: {RULE}; border-radius: 2px; }}
+QSlider::sub-page:horizontal {{ background: {COBALT}; border-radius: 2px; }}
+QSlider::handle:horizontal {{
+    width: 14px; height: 14px; margin: -5px 0; border-radius: 7px;
+    background: {PORCELAIN}; border: none;
+}}
+QSlider::handle:horizontal:hover {{ background: #FFFFFF; }}
+QSpinBox {{
+    background: {INK0}; color: {PORCELAIN};
+    border: 1px solid {RULE}; border-radius: 4px; padding: 6px 8px;
+    min-width: 64px;
+}}
+QSpinBox:focus {{ border-color: {COBALT}; }}
+
 /* ---- progress: a line being laid ---- */
 QProgressBar {{
     background: {RULE_SOFT}; border: none; border-radius: 2px;

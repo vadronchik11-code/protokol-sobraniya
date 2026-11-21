@@ -1427,7 +1427,7 @@ class App(ProfilesMixin, ProtocolMixin, QMainWindow):
         for i, (text, icon, fn) in enumerate((
                 ("Протокол", "doc", self._open_local_file),
                 ("Google Doc", "web", self._open_google_doc),
-                ("Звук", "audio", self._open_audio),
+                ("Прослушать", "audio", self._open_audio),
                 ("Папка", "folder", self._open_sessions_folder))):
             b = IconButton(text, icon)
             b.setStyleSheet("QPushButton { padding-left: 38px; text-align: left; }")
@@ -1652,24 +1652,15 @@ class App(ProfilesMixin, ProtocolMixin, QMainWindow):
             self._info("Нет документа", "Для этой записи Google Doc не создавался.")
 
     def _open_audio(self):
-        """The saved channels are what a disputed line can be checked against,
-        so they need to be reachable without digging through the folder."""
+        """A window with the text and a player: the whole meeting from the start,
+        or any line on its own. Both voices are mixed, so nothing is missing."""
         entry = self._selected_entry()
         if not entry:
             self._info("Не выбрано", "Выберите запись в списке.")
             return
-        stem = final_pass.stem_of(entry["local_path"])
-        found = [(name, wav_io.find_channel_audio(stem, suffix))
-                 for suffix, name in final_pass.CHANNELS]
-        found = [(name, path) for name, path in found if path is not None]
-        if not found:
-            self._info(
-                "Звука нет",
-                "Для этой записи звук не сохранён — она сделана версией, "
-                "которая его ещё не писала.")
-            return
-        for _name, path in found:
-            os.startfile(path)
+        from .gui_listen import ListenDialog
+        dlg = ListenDialog(entry, self)
+        dlg.exec()
 
     def _open_sessions_folder(self):
         paths.SESSIONS_DIR.mkdir(exist_ok=True)

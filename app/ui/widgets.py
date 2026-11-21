@@ -81,6 +81,21 @@ def paint_icon(p: QPainter, kind: str, rect: QRectF, color: QColor | str = PORCE
         p.drawLine(QPointF(12, 10), QPointF(12, 14))
         p.setPen(QPen(col, 2.2, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
         p.drawPoint(QPointF(12, 16.9))
+    elif kind == "play":
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(col)
+        p.drawPolygon(QPolygonF([QPointF(7, 4.5), QPointF(7, 19.5), QPointF(19.5, 12)]))
+    elif kind == "pause":
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(col)
+        p.drawRoundedRect(QRectF(6.5, 5, 4, 14), 1.2, 1.2)
+        p.drawRoundedRect(QRectF(13.5, 5, 4, 14), 1.2, 1.2)
+    elif kind == "back":
+        p.drawPolyline([QPointF(12.5, 6), QPointF(6.5, 12), QPointF(12.5, 18)])
+        p.drawPolyline([QPointF(19, 6), QPointF(13, 12), QPointF(19, 18)])
+    elif kind == "fwd":
+        p.drawPolyline([QPointF(11.5, 6), QPointF(17.5, 12), QPointF(11.5, 18)])
+        p.drawPolyline([QPointF(5, 6), QPointF(11, 12), QPointF(5, 18)])
     elif kind == "check":
         p.drawPolyline([QPointF(5, 12.5), QPointF(10, 17.5), QPointF(19, 7)])
     elif kind == "refresh":
@@ -118,8 +133,12 @@ class IconButton(QPushButton):
         p = QPainter(self)
         size = 22
         x = 14 if self.objectName() in ("Record", "Stop") else 12
+        if not self.text():
+            x = (self.width() - size) / 2          # icon-only button: centred
         r = QRectF(x, (self.height() - size) / 2, size, size)
         color = self._icon_color if self.isEnabled() else DIM
+        if self.objectName() == "Primary" and self.isEnabled():
+            color = INK0                            # on a porcelain button
         if self._icon_kind in ("record", "stop") and not self.isEnabled():
             color = DIM
         paint_icon(p, self._icon_kind, r, color)

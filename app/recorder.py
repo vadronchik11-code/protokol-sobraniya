@@ -7,7 +7,7 @@ from datetime import datetime, timedelta
 import numpy as np
 import pyaudiowpatch as pyaudio
 
-from . import history, google_docs, glossary, settings
+from . import history, google_docs, glossary, session_audio, settings
 from .session_audio import ChannelAudio
 from .audio_capture import AudioStreamCapture
 from .segmenter import UtteranceSegmenter
@@ -309,8 +309,25 @@ class Recorder:
                     google_doc_url=self._doc_url,
                     audio_paths=audio_paths,
                 )
+                # Where sample 0 of the audio sits on the clock, so a line of
+                # text can later be matched to its moment in the sound.
+                if self._audio_epoch is not None:
+                    history.update_entry(str(self._writer.path),
+                                         audio_epoch=self._audio_epoch.isoformat())
+                # The channels are stored apart; one file with both voices is
+                # what a person actually wants to play.
+                threading.Thread(target=self._safe_mix,
+                                 args=(self._writer.path.with_suffix(""),),
+                                 daemon=True).start()
             self._finalized = True
         self.on_status("stopped")
+
+    @staticmethod
+    def _safe_mix(stem):
+        try:
+            session_audio.mix_session(stem)
+        except Exception:
+            traceback.print_exc()
 
     def reload_glossary(self):
         """Picks up dictionary edits made while the meeting is still running."""
