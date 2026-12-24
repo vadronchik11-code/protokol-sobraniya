@@ -56,6 +56,14 @@ class Player:
         self._p = None
         self._stream = None
 
+    @classmethod
+    def from_samples(cls, me, them):
+        """Play bounded PCM buffers; the callback ends at the longer buffer."""
+        out = cls(None, None)
+        out.tracks = {"me": me, "them": them}
+        out.length = max(me.size, them.size)
+        return out
+
     # ------------------------------------------------------------ state
     @property
     def duration(self) -> float:

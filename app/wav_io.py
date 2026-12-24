@@ -55,3 +55,30 @@ def duration_seconds(path: Path) -> float:
             return w.getnframes() / w.getframerate()
     except Exception:
         return 0.0
+
+
+def tuning_window(path: Path) -> np.ndarray | None:
+    """Read seconds 30..60 only, or skip a track that is too short."""
+    path = Path(path)
+    if path.suffix.lower() == ".pcm":
+        channels, rate = 1, SAMPLE_RATE
+        with path.open("rb") as f:
+            f.seek(30 * rate * 2)
+            raw = f.read(30 * rate * 2)
+    else:
+        with wave.open(str(path), "rb") as w:
+            channels, rate = w.getnchannels(), w.getframerate()
+            if w.getsampwidth() != 2 or w.getnframes() < 60 * rate:
+                return None
+            w.setpos(30 * rate)
+            raw = w.readframes(30 * rate)
+    if len(raw) != 30 * rate * channels * 2:
+        return None
+    samples = np.frombuffer(raw, dtype="<i2").astype(np.float32)
+    samples *= 1.0 / 32768
+    if channels != 1:
+        samples = samples.reshape(-1, channels).mean(axis=1)
+    if rate != SAMPLE_RATE:
+        import soxr
+        samples = soxr.resample(samples, rate, SAMPLE_RATE)
+    return np.ascontiguousarray(samples, dtype=np.float32)

@@ -9,7 +9,7 @@
 ; он нужен один раз.
 
 #define AppName "Протокол собрания"
-#define AppVersion "1.0"
+#define AppVersion "1.2.0"
 #define AppExe "Протокол собрания.exe"
 
 ; Два варианта из одного набора файлов:

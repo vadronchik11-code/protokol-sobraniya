@@ -56,6 +56,7 @@ class Turn:
     text: str
     start: float
     end: float
+    source: str | None = None  # mic/loopback; absent in historical files
 
 
 def final_paths(stem: Path):
@@ -99,7 +100,7 @@ class FinalPassJob:
         for suffix, kind in CHANNELS:
             path = wav_io.find_channel_audio(self.stem, suffix)
             if path is not None:
-                out.append((path, host if kind == "mic" else "Собеседники"))
+                out.append((path, host if kind == "mic" else "Собеседники", kind))
         return out
 
     # ---------- the pass itself ----------
@@ -117,18 +118,18 @@ class FinalPassJob:
         gloss = glossary.load()
 
         turns: list[Turn] = []
-        total_seconds = sum(wav_io.duration_seconds(p) for p, _ in available)
+        total_seconds = sum(wav_io.duration_seconds(p) for p, _, _ in available)
         done_seconds = 0.0
 
-        for path, speaker in available:
+        for path, speaker, source in available:
             self._check_cancel()
             audio = wav_io.load_mono16k(path)
             words = self._recognise(transcriber, audio, speaker,
                                     done_seconds, total_seconds)
             labels = None
-            if diarize and speaker == "Собеседники":
+            if diarize and source == "loopback":
                 labels = self._diarize(audio, words)
-            turns.extend(self._to_turns(words, speaker, labels, gloss))
+            turns.extend(self._to_turns(words, speaker, labels, gloss, source))
             done_seconds += len(audio) / SAMPLE_RATE
 
         turns.sort(key=lambda t: t.start)
@@ -185,7 +186,7 @@ class FinalPassJob:
         self.speaker_names = diarization.name_clusters(labels, words)
         return labels
 
-    def _to_turns(self, words, speaker, labels, gloss) -> list[Turn]:
+    def _to_turns(self, words, speaker, labels, gloss, source=None) -> list[Turn]:
         """Groups words into turns, breaking on a pause or a change of speaker.
 
         The break needs hysteresis: a single word attributed to someone else in
@@ -204,7 +205,7 @@ class FinalPassJob:
             text = "".join(current).strip()
             if text:
                 turns.append(Turn(current_label, gloss.apply(text) if gloss else text,
-                                  start, prev_end))
+                                  start, prev_end, source))
 
         for i, ((text, w_start, w_end), label) in enumerate(zip(words, labels)):
             gap = (w_start - prev_end) if prev_end is not None else 0.0

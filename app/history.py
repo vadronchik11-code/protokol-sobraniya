@@ -66,7 +66,9 @@ def _save(entries):
 
 
 def add_entry(title: str, local_path: str, started_at: str, ended_at: str = "",
-              google_doc_url: str | None = None, audio_paths: dict | None = None):
+              google_doc_url: str | None = None, audio_paths: dict | None = None,
+              recording_profile_id: str | None = None, recording_local_only: bool | None = None,
+              recording_doc_id: str | None = None):
     """Records the session. Called when it starts, so a crash mid-meeting still
     leaves the recording in the list, and again when it ends."""
     key = _relative(local_path)
@@ -87,6 +89,11 @@ def add_entry(title: str, local_path: str, started_at: str, ended_at: str = "",
             "google_doc_url": google_doc_url or entry.get("google_doc_url"),
             "audio_paths": audio_paths or entry.get("audio_paths") or {},
         })
+        if recording_profile_id is not None:
+            entry["recording_profile_id"] = recording_profile_id
+            entry["recording_doc_id"] = recording_doc_id
+        if recording_local_only is not None:
+            entry["recording_local_only"] = recording_local_only
         _save(entries)
 
 

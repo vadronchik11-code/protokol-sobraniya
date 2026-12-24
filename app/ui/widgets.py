@@ -854,9 +854,8 @@ class RecordButton(QAbstractButton):
         self.update()
 
 
-class SourceChip(QWidget):
-    """A source on the recording screen: a dot in the channel's ink, what it
-    is, and the device (elided, full name in the tooltip)."""
+class SourceChip(QPushButton):
+    """Accessible recording source button; the label is elided, not the action."""
 
     def __init__(self, ink: str, title: str, parent=None):
         super().__init__(parent)
@@ -864,10 +863,17 @@ class SourceChip(QWidget):
         self._title = title
         self._name = ""
         self.setFixedHeight(32)
+        self.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed)
+        self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.setAccessibleName("Выбрать: " + title)
+        self.set_device("")
 
     def set_device(self, name: str):
         self._name = name
-        self.setToolTip(name or "")
+        detail = name or "не выбран"
+        self.setToolTip(f"{self._title}: {detail}\nНажмите, чтобы выбрать устройство")
+        self.setAccessibleDescription(detail)
         self.updateGeometry()
         self.update()
 
@@ -879,18 +885,39 @@ class SourceChip(QWidget):
         f1, f2 = self._fonts()
         name = self._name or "не выбран"
         name_w = min(QFontMetrics(f2).horizontalAdvance(name), 230)
-        return QSize(28 + QFontMetrics(f1).horizontalAdvance(self._title) + 10 + name_w + 14, 32)
+        return QSize(28 + QFontMetrics(f1).horizontalAdvance(self._title) + 10 + name_w + 29, 32)
 
     def minimumSizeHint(self):
-        return self.sizeHint()
+        f1, f2 = self._fonts()
+        name_w = QFontMetrics(f2).horizontalAdvance("не выбран")
+        return QSize(28 + QFontMetrics(f1).horizontalAdvance(self._title) + 10 + name_w + 29, 32)
+
+    def keyPressEvent(self, ev):
+        if ev.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
+            if not ev.isAutoRepeat():
+                self.click()
+            ev.accept()
+            return
+        super().keyPressEvent(ev)
+
+    def enterEvent(self, ev):
+        super().enterEvent(ev)
+        self.update()
+
+    def leaveEvent(self, ev):
+        super().leaveEvent(ev)
+        self.update()
 
     def paintEvent(self, ev):
         p = QPainter(self)
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
-        r = QRectF(0.5, 0.5, self.width() - 1, self.height() - 1)
+        r = QRectF(1, 1, self.width() - 2, self.height() - 2)
         missing = not self._name
-        p.setPen(QPen(QColor(AMBER if missing else RULE), 1))
-        p.setBrush(QColor(INK2))
+        enabled = self.isEnabled()
+        focus = self.hasFocus() and enabled
+        p.setPen(QPen(QColor(COBALT if focus else AMBER if missing else RULE),
+                      2 if focus else 1))
+        p.setBrush(QColor(INK3 if enabled and (self.underMouse() or self.isDown()) else INK2))
         p.drawRoundedRect(r, 4, 4)
         cy = self.height() / 2
         p.setPen(Qt.PenStyle.NoPen)
@@ -905,8 +932,16 @@ class SourceChip(QWidget):
         p.setPen(QColor(AMBER if missing else PORCELAIN))
         x = 28 + tw + 10
         text = QFontMetrics(f2).elidedText(self._name or "не выбран",
-                                           Qt.TextElideMode.ElideRight, int(self.width() - x - 10))
-        p.drawText(QRectF(x, 0, self.width() - x - 8, self.height()), Qt.AlignmentFlag.AlignVCenter, text)
+                                         Qt.TextElideMode.ElideRight, max(0, int(self.width() - x - 25)))
+        p.drawText(QRectF(x, 0, max(0, self.width() - x - 25), self.height()),
+                   Qt.AlignmentFlag.AlignVCenter, text)
+        # A small, drawn chevron signals that the entire pill opens a menu.
+        p.setPen(QPen(QColor(MUTED if enabled else DIM), 1.5,
+                      Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap,
+                      Qt.PenJoinStyle.RoundJoin))
+        cx = self.width() - 14
+        p.drawPolyline(QPolygonF([QPointF(cx - 4, cy - 2), QPointF(cx, cy + 2),
+                                  QPointF(cx + 4, cy - 2)]))
 
 
 class PromptEdit(QPlainTextEdit):

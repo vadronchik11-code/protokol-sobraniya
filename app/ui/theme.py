@@ -1,4 +1,4 @@
-"""Visual system: a midnight-blue enamel transit diagram.
+"""Visual system: a graphite recording desk with enamel transit inks.
 
 Four line inks carry all meaning and nothing else is coloured:
   scarlet  - the host's channel (and a stopped/failed state)
@@ -6,8 +6,8 @@ Four line inks carry all meaning and nothing else is coloured:
   amber    - delayed: a warning that something needs a look
   green    - running / ready / finished
 
-Everything sits on a scale of midnight blues; text is porcelain white tinted
-toward the ground rather than neutral grey. Geometry is 8-px cells.
+Graphite layers separate the rail, writing surface and raised controls; only
+channel or interaction state introduces chroma. Geometry is based on 8-px cells.
 """
 from __future__ import annotations
 
@@ -16,30 +16,33 @@ import sys
 
 from PySide6.QtGui import QColor, QFont, QFontDatabase
 
-# ---- ground (enamel) ----
-INK0 = "#070E24"      # rail, title bar, deepest
-INK1 = "#0B1533"      # canvas
-INK2 = "#101C42"      # panels, transcript sheet
-INK3 = "#172857"      # raised, hover
-RULE = "#22356C"      # hairlines
-RULE_SOFT = "#182853"
+# ---- recording desk: shell, canvas, document, active surface ----
+INK0 = "#0C111B"      # rail, title bar, deepest
+INK1 = "#131A26"      # canvas
+INK2 = "#1B2635"      # panels, transcript sheet
+INK3 = "#26354A"      # raised, hover
+RULE = "#3D5068"      # hairlines
+RULE_SOFT = "#2D3C50"
 
 # ---- porcelain (text) ----
-PORCELAIN = "#EEF2FA"
-MUTED = "#9DAAD0"     # secondary text, 7+:1 on INK1
-DIM = "#7685B3"       # tertiary, disabled-ish, 4.7:1 on INK1
+PORCELAIN = "#F3F4EF"
+MUTED = "#B4C0CE"     # secondary text, 7+:1 on INK1
+DIM = "#97A9BF"       # tertiary, disabled-ish, 4.7:1 on INK1
 
 # ---- line inks ----
-SCARLET = "#FF5A4F"
-COBALT = "#5B93FF"
-AMBER = "#FFB830"
-GREEN = "#34D17F"
+SCARLET = "#FF796B"
+COBALT = "#89B4FF"
+AMBER = "#F5C571"
+GREEN = "#65D8AA"
 
-SCARLET_DEEP = "#C93A31"
+SCARLET_DEEP = "#B84B44"
 
 UI_FAMILY = "Bahnschrift"
 TEXT_FAMILY = "Segoe UI Variable Text"
 
+SURFACE_EDGE = "#53667D"  # top edge on raised controls
+CONTROL_EDGE = "#70849C"  # distinguish form fields from quiet dividers
+ACTIVE_ROW = "#34485F"
 GRID = 8
 
 
@@ -123,7 +126,7 @@ QToolTip {{
 }}
 
 /* ---- type ---- */
-QLabel#H1 {{ font-size: 20pt; font-weight: 600; letter-spacing: -0.2px; }}
+QLabel#H1 {{ font-family: {txt}; font-size: 22pt; font-weight: 600; }}
 QLabel#H2 {{ font-size: 13.5pt; font-weight: 600; }}
 QLabel#H3 {{ font-size: 11pt; font-weight: 600; }}
 QLabel#Muted {{ color: {MUTED}; }}
@@ -132,13 +135,13 @@ QLabel#Dim {{ color: {DIM}; }}
 QLabel#Ok {{ color: {GREEN}; }}
 QLabel#Warn {{ color: {AMBER}; }}
 QLabel#Bad {{ color: {SCARLET}; }}
-QLabel#Timer {{ font-size: 24pt; font-weight: 500; letter-spacing: 0.5px; }}
+QLabel#Timer {{ font-family: "Consolas", monospace; font-size: 24pt; font-weight: 500; }}
 QLabel#Status {{ color: {MUTED}; font-size: 10.5pt; }}
 
 /* ---- buttons ---- */
 QPushButton {{
     background: {INK2}; color: {PORCELAIN};
-    border: 1px solid {RULE}; border-radius: 4px;
+    border: 1px solid {RULE}; border-top-color: {SURFACE_EDGE}; border-radius: 7px;
     padding: 8px 16px; font-weight: 500;
 }}
 QPushButton:hover {{ background: {INK3}; border-color: {DIM}; }}
@@ -152,7 +155,7 @@ QPushButton#Primary {{
     padding: 10px 20px;
 }}
 QPushButton#Primary:hover {{ background: #FFFFFF; border-color: #FFFFFF; }}
-QPushButton#Primary:pressed {{ background: #C9D2EA; }}
+QPushButton#Primary:pressed {{ background: #DCE5ED; }}
 QPushButton#Primary:disabled {{
     background: {INK3}; color: {DIM}; border-color: {INK3};
 }}
@@ -162,7 +165,7 @@ QPushButton#Record {{
     padding: 11px 24px 11px 48px; font-size: 12pt;
 }}
 QPushButton#Record:hover {{ background: #FFFFFF; border-color: #FFFFFF; }}
-QPushButton#Record:pressed {{ background: #C9D2EA; }}
+QPushButton#Record:pressed {{ background: #DCE5ED; }}
 QPushButton#Record:focus {{ border-color: {COBALT}; }}
 QPushButton#Record:disabled {{
     background: {INK3}; color: {DIM}; border-color: {INK3};
@@ -171,22 +174,23 @@ QPushButton#Stop {{ padding: 11px 20px 11px 44px; font-size: 11.5pt; }}
 
 QMenu {{
     background: {INK2}; color: {PORCELAIN};
-    border: 1px solid {RULE}; border-radius: 4px; padding: 6px;
+    border: 1px solid {RULE}; border-radius: 7px; padding: 6px;
 }}
-QMenu::item {{ padding: 8px 24px; border-radius: 4px; }}
-QMenu::item:selected {{ background: {INK3}; }}
+QMenu::item {{ padding: 8px 24px; border-radius: 7px; }}
+QMenu::item:selected {{ background: {ACTIVE_ROW}; color: {PORCELAIN}; }}
 
 QPushButton#Quiet {{
     background: transparent; border-color: transparent; color: {MUTED};
     padding: 6px 10px;
 }}
 QPushButton#Quiet:hover {{ background: {INK2}; color: {PORCELAIN}; }}
-QPushButton#Quiet:disabled {{ color: {RULE}; background: transparent; }}
+QPushButton#Quiet:disabled {{ color: {DIM}; background: transparent; }}
+QPushButton#Quiet:enabled:focus, QPushButton#Primary:enabled:focus {{ border-color: {COBALT}; }}
 
 /* ---- inputs ---- */
 QLineEdit {{
     background: {INK0}; color: {PORCELAIN};
-    border: 1px solid {RULE}; border-radius: 4px;
+    border: 1px solid {CONTROL_EDGE}; border-radius: 7px;
     padding: 8px 12px; selection-background-color: {COBALT};
     selection-color: {INK0};
 }}
@@ -196,7 +200,7 @@ QLineEdit:disabled {{ color: {DIM}; }}
 
 QComboBox {{
     background: {INK0}; color: {PORCELAIN};
-    border: 1px solid {RULE}; border-radius: 4px;
+    border: 1px solid {CONTROL_EDGE}; border-radius: 7px;
     padding: 7px 12px; min-height: 20px;
 }}
 QComboBox:hover {{ border-color: {DIM}; }}
@@ -210,25 +214,26 @@ QComboBox QAbstractItemView {{
 
 /* ---- lists and tables ---- */
 QListWidget {{
-    background: {INK0}; border: 1px solid {RULE}; border-radius: 4px;
+    background: {INK0}; border: 1px solid {RULE}; border-radius: 7px;
     padding: 4px; outline: none;
 }}
-QListWidget::item {{ padding: 8px 10px 8px 28px; border-radius: 4px; color: {MUTED}; }}
+QListWidget::item {{ padding: 8px 10px 8px 28px; border-radius: 7px; color: {MUTED}; }}
 QListWidget::item:hover {{ background: {INK2}; color: {PORCELAIN}; }}
-QListWidget::item:selected {{ background: {INK3}; color: {PORCELAIN}; }}
+QListWidget::item:selected {{ background: {ACTIVE_ROW}; color: {PORCELAIN}; }}
+QListWidget:focus, QTableWidget:focus {{ border-color: {COBALT}; }}
 
 QTableWidget {{
     background: {INK2}; alternate-background-color: {INK2};
-    border: 1px solid {RULE}; border-radius: 4px;
+    border: 1px solid {RULE}; border-radius: 7px;
     gridline-color: transparent; outline: none;
     selection-background-color: {INK3}; selection-color: {PORCELAIN};
 }}
 QTableWidget::item {{ padding: 0 12px; border-bottom: 1px solid {RULE_SOFT}; }}
-QTableWidget::item:selected {{ background: {INK3}; }}
-QTableWidget::item:hover {{ background: #14234D; }}
+QTableWidget::item:hover {{ background: {INK3}; }}
+QTableWidget::item:selected {{ background: {ACTIVE_ROW}; color: {PORCELAIN}; }}
 QHeaderView {{ background: transparent; }}
 QHeaderView::section {{
-    background: {INK2}; color: {MUTED};
+    background: {INK1}; color: {MUTED};
     border: none; border-bottom: 1px solid {RULE};
     padding: 10px 12px; font-weight: 500;
 }}
@@ -237,12 +242,12 @@ QTableCornerButton::section {{ background: {INK2}; border: none; }}
 /* ---- scroll bars ---- */
 QScrollBar:vertical {{ background: transparent; width: 12px; margin: 2px; }}
 QScrollBar::handle:vertical {{
-    background: {RULE}; border-radius: 4px; min-height: 40px; margin: 0 2px;
+    background: {RULE}; border-radius: 7px; min-height: 40px; margin: 0 2px;
 }}
 QScrollBar::handle:vertical:hover {{ background: {DIM}; }}
 QScrollBar:horizontal {{ background: transparent; height: 12px; margin: 2px; }}
 QScrollBar::handle:horizontal {{
-    background: {RULE}; border-radius: 4px; min-width: 40px; margin: 2px 0;
+    background: {RULE}; border-radius: 7px; min-width: 40px; margin: 2px 0;
 }}
 QScrollBar::handle:horizontal:hover {{ background: {DIM}; }}
 QScrollBar::add-line, QScrollBar::sub-line {{ width: 0; height: 0; }}
@@ -257,9 +262,10 @@ QSlider::handle:horizontal {{
     background: {PORCELAIN}; border: none;
 }}
 QSlider::handle:horizontal:hover {{ background: #FFFFFF; }}
+QSlider::handle:horizontal:focus {{ background: {COBALT}; }}
 QSpinBox {{
     background: {INK0}; color: {PORCELAIN};
-    border: 1px solid {RULE}; border-radius: 4px; padding: 6px 8px;
+    border: 1px solid {RULE}; border-radius: 7px; padding: 6px 8px;
     min-width: 64px;
 }}
 QSpinBox:focus {{ border-color: {COBALT}; }}
@@ -272,38 +278,38 @@ QProgressBar {{
 QProgressBar::chunk {{ background: {GREEN}; border-radius: 2px; }}
 
 /* ---- transcript sheet ---- */
-QFrame#Sheet {{ background: {INK2}; border: 1px solid {RULE}; border-radius: 4px; }}
+QFrame#Sheet {{ background: {INK2}; border: 1px solid {RULE}; border-top-color: {SURFACE_EDGE}; border-radius: 10px; }}
 QLabel#Draft {{
-    background: {INK2}; color: {DIM}; font-style: italic;
+    background: {INK1}; color: {MUTED}; font-style: italic;
     font-family: {txt}; font-size: 12pt;
     padding: 10px 28px 18px 28px; border-top: 1px solid {RULE_SOFT};
 }}
 QTextEdit#Transcript {{
     background: {INK2}; color: {PORCELAIN};
-    border: none; border-radius: 4px;
+    border: 1px solid transparent; border-radius: 9px;
     padding: 20px 28px;
     font-family: {txt}; font-size: 12pt;
     selection-background-color: {COBALT}; selection-color: {INK0};
 }}
-QTextEdit#Transcript:focus {{ border-color: {RULE}; }}
+QTextEdit#Transcript:focus {{ border-color: {COBALT}; }}
 
 /* ---- banners ---- */
 QFrame#BannerWarn {{
-    background: #2A2310; border: 1px solid #6B5416; border-radius: 4px;
+    background: #302A20; border: 1px solid #725C38; border-left: 3px solid {AMBER}; border-radius: 7px;
 }}
 QFrame#BannerOk {{
-    background: #0F2A22; border: 1px solid #1F6B4C; border-radius: 4px;
+    background: #18302A; border: 1px solid #3F6659; border-left: 3px solid {GREEN}; border-radius: 7px;
 }}
 QPlainTextEdit {{
     background: {INK0}; color: {PORCELAIN};
-    border: 1px solid {RULE}; border-radius: 4px; padding: 10px 12px;
+    border: 1px solid {RULE}; border-radius: 7px; padding: 10px 12px;
     font-family: "{TEXT_FAMILY}"; font-size: 10.5pt;
     selection-background-color: {COBALT}; selection-color: {INK0};
 }}
 QPlainTextEdit:hover {{ border-color: {DIM}; }}
 QPlainTextEdit:focus {{ border-color: {COBALT}; }}
 QFrame#BannerBad {{
-    background: #2E1315; border: 1px solid #7A2B2B; border-radius: 4px;
+    background: #322427; border: 1px solid #774A4B; border-left: 3px solid {SCARLET}; border-radius: 7px;
 }}
 
 QFrame#Rule {{ background: {RULE}; max-height: 1px; min-height: 1px; border: none; }}

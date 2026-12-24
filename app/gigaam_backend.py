@@ -24,7 +24,8 @@ WORD_SPLIT_GAP = 0.8
 
 
 def is_available() -> bool:
-    return all((MODEL_DIR / f).exists() for f in REQUIRED)
+    from .model_download import usable_file
+    return all(usable_file(MODEL_DIR / f) for f in REQUIRED)
 
 
 def default_threads() -> int:

@@ -47,4 +47,7 @@ def main():
 
 
 if __name__ == "__main__":
+    if len(sys.argv) == 5 and sys.argv[1] == "--probe-recording":
+        from app.recording_probe import child
+        raise SystemExit(child(sys.argv[2:]))
     main()

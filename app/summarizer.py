@@ -15,7 +15,8 @@ FOOTER_TEMPLATE = ("**возможны ошибки, было сделано с 
 
 def footer(profile: dict | None = None) -> str:
     from . import settings
-    name = ((profile or {}).get("host_name") or "").strip() or settings.host_name()
+    name = ((profile or {}).get("host_name") or "").strip() or (
+        "Руководитель" if profile is not None else settings.host_name())
     return FOOTER_TEMPLATE.format(name=name)
 
 

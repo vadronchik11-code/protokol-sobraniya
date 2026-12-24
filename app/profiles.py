@@ -104,8 +104,7 @@ def all_profiles() -> list[dict]:
     for p in items:
         full = dict(NEW_PROFILE)
         full.update(p)
-        if not full.get("prompt"):
-            full["prompt"] = prompts.preset_prompt(full.get("style"))
+        full["prompt"] = prompts.upgraded_prompt(full.get("prompt"), full.get("style"))
         out.append(full)
     return out
 

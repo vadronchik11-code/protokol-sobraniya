@@ -196,6 +196,7 @@ class App(ProfilesMixin, ProtocolMixin, QMainWindow):
     def closeEvent(self, ev):
         # The meters re-arm themselves; stop them before the widgets go.
         self._level_timer.stop()
+        self._closed_for_recording = True
         super().closeEvent(ev)
 
     # --------------------------------------------------------------- boxes
@@ -250,6 +251,8 @@ class App(ProfilesMixin, ProtocolMixin, QMainWindow):
         head.addSpacing(12)
         self.chip_mic = SourceChip(SCARLET, "микрофон")
         self.chip_loop = SourceChip(COBALT, "системный звук")
+        self.chip_mic.clicked.connect(lambda _checked=False: self._open_source_menu("mic"))
+        self.chip_loop.clicked.connect(lambda _checked=False: self._open_source_menu("loop"))
         head.addWidget(self.chip_mic)
         head.addWidget(self.chip_loop)
         change = QPushButton("Источники")
@@ -421,9 +424,11 @@ class App(ProfilesMixin, ProtocolMixin, QMainWindow):
         grid.addWidget(self.mic_chosen_label, 2, 0)
         grid.addWidget(self.loop_chosen_label, 2, 1)
 
+        self.source_check_buttons = []
         for col, which in ((0, "mic"), (1, "loop")):
             row = QHBoxLayout()
             btn = QPushButton("Проверить сигнал")
+            self.source_check_buttons.append(btn)
             btn.setCursor(Qt.CursorShape.PointingHandCursor)
             btn.clicked.connect(lambda _=False, w=which: self._check_level(w))
             level = _label("", "Muted")
@@ -444,6 +449,7 @@ class App(ProfilesMixin, ProtocolMixin, QMainWindow):
             "браузера Windows не различает — выбираются устройства целиком.",
             "Hint", wrap=True))
         refresh = IconButton("Обновить список устройств", "refresh")
+        self.source_refresh_btn = refresh
         refresh.clicked.connect(self._refresh_devices)
         refresh.setStyleSheet("QPushButton { padding-left: 38px; }")
         row = QHBoxLayout()
@@ -531,7 +537,8 @@ class App(ProfilesMixin, ProtocolMixin, QMainWindow):
         lb.setMouseTracking(True)
         lb.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         lb.setVerticalScrollMode(QAbstractItemView.ScrollMode.ScrollPerPixel)
-        lb.itemDoubleClicked.connect(lambda item, w=which: self._toggle_chosen(w, item))
+        # On Windows activation already includes a double-click and Enter.
+        # Connecting both signals could toggle a selection twice.
         lb.itemActivated.connect(lambda item, w=which: self._toggle_chosen(w, item))
         return lb
 
@@ -549,15 +556,75 @@ class App(ProfilesMixin, ProtocolMixin, QMainWindow):
             return
         self._set_choice(which, None if idx == chosen else idx)
 
+    def _open_source_menu(self, which):
+        """Show the same device choice directly below its recording header chip."""
+        if self.rec.mode() != "idle":
+            return
+        devices = self.mic_devices if which == "mic" else self.loopback_devices
+        chosen = self.mic_choice if which == "mic" else self.loop_choice
+        chip = self.chip_mic if which == "mic" else self.chip_loop
+        menu = QMenu(chip)
+        title = menu.addAction("Микрофон" if which == "mic" else "Системный звук")
+        title.setEnabled(False)
+        menu.addSeparator()
+        entries = []
+        # Display audio API as part of the choice: names alone may coincide.
+        for idx, device in enumerate(devices):
+            name = f"{device['name']} · {device['hostApiName']}"
+            action = menu.addAction(name.replace("&", "&&"))
+            action.setCheckable(True)
+            action.setChecked(idx == chosen)
+            entries.append((action, _device_key(device), device["index"]))
+        if not entries:
+            menu.addAction("Устройства не найдены").setEnabled(False)
+        menu.addSeparator()
+        clear = menu.addAction("Не использовать канал")
+        clear.setCheckable(True)
+        clear.setChecked(chosen is None)
+        refresh = menu.addAction("Обновить список устройств")
+
+        selected = menu.exec(chip.mapToGlobal(QPoint(0, chip.height() + 4)))
+        if self.rec.mode() != "idle" or selected is None:
+            menu.deleteLater()
+            return
+        try:
+            if selected == refresh:
+                try:
+                    self._refresh_devices()
+                except Exception as exc:
+                    self._warn("Не удалось обновить источники", str(exc))
+                    return
+                QTimer.singleShot(0, lambda: self._open_source_menu(which))
+            elif selected == clear:
+                self._set_choice(which, None)
+            else:
+                for action, key, portaudio_index in entries:
+                    if selected != action:
+                        continue
+                    # A menu is an event loop; do not rely on a stale row index.
+                    current = self.mic_devices if which == "mic" else self.loopback_devices
+                    same_key = [i for i, d in enumerate(current) if _device_key(d) == key]
+                    exact = next((i for i in same_key
+                                  if current[i]["index"] == portaudio_index), None)
+                    idx = exact if exact is not None else (same_key[0] if len(same_key) == 1 else None)
+                    if idx is not None:
+                        self._set_choice(which, idx)
+                    break
+        finally:
+            menu.deleteLater()
+
     def _set_choice(self, which, idx):
+        if self.rec.mode() != "idle":
+            return
+        devices = self.mic_devices if which == "mic" else self.loopback_devices
+        if idx is not None and not 0 <= idx < len(devices):
+            return
+        remembered = _device_key(devices[idx]) if idx is not None else None
+        settings.set_remembered_device(which, remembered)
         if which == "mic":
             self.mic_choice = idx
         else:
             self.loop_choice = idx
-        devices = self.mic_devices if which == "mic" else self.loopback_devices
-        remembered = (_device_key(devices[idx])
-                      if idx is not None and idx < len(devices) else None)
-        settings.set_remembered_device(which, remembered)
         self._render_source_list(which)
 
     def _source_widgets(self, which):
@@ -612,6 +679,9 @@ class App(ProfilesMixin, ProtocolMixin, QMainWindow):
         can do it - there is no batch file next to the program any more."""
         need = model_download.missing(model_download.speech_downloads())
         if not need:
+            if not engine_available():
+                _set_state(self.status_label, "bad", "Модель недоступна")
+                self._error("Модель недоступна", "Файлы найдены, но движок не готов. Проверьте установку GigaAM и доступ к папке моделей.")
             return
         go = self._ask(
             "Первый запуск",
@@ -757,13 +827,11 @@ class App(ProfilesMixin, ProtocolMixin, QMainWindow):
                 if path is None:
                     continue
                 try:
-                    audio = wav_io.load_mono16k(path)
+                    sample = wav_io.tuning_window(path)
                 except Exception:
                     continue
-                if audio.size >= 16000 * 60:
-                    # Half a minute in, past the "can you hear me" part, and
-                    # long enough that the result is not mostly noise.
-                    return audio[16000 * 30:16000 * 60]
+                if sample is not None:
+                    return sample
         self._info(
             "Нужна запись",
             "Для замера нужен сохранённый звук хотя бы одной встречи — "
@@ -812,11 +880,22 @@ class App(ProfilesMixin, ProtocolMixin, QMainWindow):
         threading.Thread(target=work, daemon=True).start()
 
     def _refresh_devices(self):
-        p = pyaudio.PyAudio()
         try:
-            mics, loopbacks = list_input_sources(p)
-        finally:
-            p.terminate()
+            p = pyaudio.PyAudio()
+            try:
+                mics, loopbacks = list_input_sources(p)
+            finally:
+                p.terminate()
+        except Exception as exc:
+            self.mic_devices, self.loopback_devices = [], []
+            self.mic_choice = self.loop_choice = None
+            self._render_source_list("mic")
+            self._render_source_list("loop")
+            _set_state(self.status_label, "bad", "Аудиоустройства недоступны")
+            self.warn_banner.show_text(
+                f"Не удалось получить список устройств: {exc}. Проверьте подключение "
+                "и разрешения Windows, затем нажмите «Обновить» в настройках.", bad=True)
+            return
 
         # Device indices shift when hardware appears or disappears, so the
         # choice is re-matched by identity rather than by position. Name alone
@@ -1079,6 +1158,9 @@ class App(ProfilesMixin, ProtocolMixin, QMainWindow):
                 self._refresh_history()
                 self._auto_after_stop()
             elif status == "error":
+                self._started_at = None
+                self._draining = False
+                self.diagram.stop()
                 _set_state(self.status_label, "bad", "Ошибка")
                 self._error("Ошибка", str(detail))
                 self._set_rec_mode("idle")
@@ -1107,42 +1189,41 @@ class App(ProfilesMixin, ProtocolMixin, QMainWindow):
             return
 
         if not engine_available():
-            self._error(
-                "Модель не найдена",
-                "Файлы модели GigaAM (310 МБ) не скачаны, распознавать нечем.\n\n"
-                "Перезапустите программу: при первом запуске она предложит "
-                "скачать модель.")
+            self._check_models()  # Offer an explicit retry without restarting the application.
             return
 
+        self._pending_device_keys = self._selected_device_keys()
         self.warn_banner.clear()
         self._set_rec_mode("starting")
         _set_state(self.status_label, "dim", "Проверка устройств…")
-        threading.Thread(target=self._preflight, args=(mic_idx, loop_idx),
+        threading.Thread(target=self._preflight, args=(mic_idx, loop_idx, self._pending_device_keys),
                          daemon=True).start()
 
-    def _preflight(self, mic_idx, loop_idx):
-        problems = []
-        p = pyaudio.PyAudio()
+    def _selected_device_keys(self):
+        def key(devices, index):
+            return _device_key(devices[index]) if index is not None and 0 <= index < len(devices) else None
+        return key(self.mic_devices, self.mic_choice), key(self.loopback_devices, self.loop_choice)
+
+    def _preflight(self, mic_idx, loop_idx, expected):
+        from .recording_probe import probe
         try:
-            for index, name, is_mic in ((mic_idx, "Микрофон", True),
-                                        (loop_idx, "Системный звук", False)):
-                if index is None:
-                    continue
-                try:
-                    peak = measure_level(p, index, duration=0.8)
-                except Exception as e:
-                    problems.append(f"{name}: устройство не открывается ({e})")
-                    continue
-                # Only the microphone is judged on level. A loopback device
-                # emits nothing at all while nothing is playing, so silence
-                # here means nobody is talking yet, not a broken device.
-                if is_mic and peak < 0.005:
-                    problems.append(
-                        f"{name}: тишина (уровень {peak:.4f}) — похоже, выбрано "
-                        f"мёртвое устройство, моя речь не запишется")
-        finally:
-            p.terminate()
-        self._post(lambda: self._after_preflight(mic_idx, loop_idx, problems))
+            errors, warnings = probe(mic_idx, loop_idx, expected=expected)
+        except Exception as exc:
+            errors, warnings = [f"Не удалось проверить оборудование: {exc}"], []
+        self._post(lambda: self._finish_probe(mic_idx, loop_idx, errors, warnings))
+
+    def _finish_probe(self, mic_idx, loop_idx, errors, warnings):
+        if getattr(self, "_closed_for_recording", False) or self.rec.mode() != "starting":
+            return
+        if ((mic_idx, loop_idx) != (self._device_index("mic"), self._device_index("loop"))
+                or self._selected_device_keys() != self._pending_device_keys):
+            errors = ["Выбор устройств изменился во время проверки. Нажмите «Начать запись» ещё раз."]
+        if errors:
+            self._set_rec_mode("idle")
+            _set_state(self.status_label, "bad", "Проверьте источник звука и повторите")
+            self._warn("Не удалось начать запись", "\n\n".join(errors))
+            return
+        self._after_preflight(mic_idx, loop_idx, warnings)
 
     def _after_preflight(self, mic_idx, loop_idx, problems):
         if problems:
@@ -1166,6 +1247,10 @@ class App(ProfilesMixin, ProtocolMixin, QMainWindow):
         self.recorder = Recorder(
             mic_index=mic_idx,
             loopback_index=loop_idx,
+            expected_devices=self._pending_device_keys,
+            recording_profile_id=self._rec_profile["id"],
+            recording_local_only=settings.local_only(),
+            recording_doc_id=google_docs.doc_id_from_link(self._rec_profile.get("shared_doc", "")),
             use_google_docs=bool(self._rec_profile.get("live_doc")) and not settings.local_only(),
             responsiveness=self._responsiveness(),
             live_words=self.live_toggle.isChecked(),
@@ -1245,6 +1330,16 @@ class App(ProfilesMixin, ProtocolMixin, QMainWindow):
         # The profile decides the voice, the dictionary and where the result
         # goes, so it is fixed for the length of a recording.
         self.profile_switch.set_locked(mode != "idle")
+        # A session captures a fixed pair of sources. Never display a different
+        # choice while starting, recording (including pause), or draining.
+        idle = mode == "idle"
+        for control in (self.chip_mic, self.chip_loop,
+                        self.mic_listbox, self.loop_listbox, self.source_refresh_btn,
+                        *self.source_check_buttons):
+            control.setEnabled(idle)
+        for chip in (self.chip_mic, self.chip_loop):
+            chip.setCursor(Qt.CursorShape.PointingHandCursor if idle
+                           else Qt.CursorShape.ArrowCursor)
         if mode != "recording":
             self._reset_pause()
         self.pause_btn.setEnabled(mode == "recording")
@@ -1587,6 +1682,7 @@ class App(ProfilesMixin, ProtocolMixin, QMainWindow):
     def _on_history_select(self):
         entry = self._selected_entry()
         have = entry is not None
+        self._update_history_profile_note()
         for b in self.open_buttons:
             b.setEnabled(have)
         self.open_final_btn.setEnabled(have)
@@ -1787,6 +1883,7 @@ class App(ProfilesMixin, ProtocolMixin, QMainWindow):
             return
 
         names = final_pass.load_speaker_names(stem)
+        from .gui_voice_preview import VoicePreviews
         stats = final_pass.speaker_stats(turns)
 
         win = TintedDialog(self)
@@ -1801,16 +1898,18 @@ class App(ProfilesMixin, ProtocolMixin, QMainWindow):
             "Впишите имя напротив каждого голоса. Чтобы объединить двух спикеров, "
             "дайте им одно и то же имя.", "Hint", wrap=True))
 
+        previews = VoicePreviews(win, stem, turns)
+        lay.addWidget(previews.status)
         edits = {}
         for label in final_pass.speaker_labels(turns):
-            secs, sample = stats.get(label, (0.0, ""))
+            secs, _ = stats.get(label, (0.0, ""))
             row = QHBoxLayout()
             row.setSpacing(12)
             name = _label(label)
             name.setMinimumWidth(120)
             edit = QLineEdit(names.get(label, label))
             edit.setMinimumWidth(200)
-            info = _label(f"{secs/60:.1f} мин · «{sample}»", "Hint", wrap=True)
+            info = previews.button(label, secs)
             row.addWidget(name)
             row.addWidget(edit)
             row.addWidget(info, 1)
@@ -1835,19 +1934,23 @@ class App(ProfilesMixin, ProtocolMixin, QMainWindow):
         row.addWidget(ok)
         lay.addSpacing(8)
         lay.addLayout(row)
-        win.exec()
+        try:
+            win.exec()
+        finally:
+            previews.stop()
 
     def _update_history_profile_note(self):
         if hasattr(self, "history_profile_note"):
-            p = profiles.active()
-            where = ("Режим «только на компьютере»: в Google ничего не уходит."
-                     if settings.local_only() else
-                     ("Вкладка с датой добавляется в документ профиля."
-                      if p.get("shared_doc") else
-                      "В профиле не задан документ — запрос сохранится только на компьютере."))
+            entry = self._selected_entry()
+            p, allow_doc = autoprotocol.history_profile(entry or {}, settings.local_only())
+            if not entry:
+                self.history_profile_note.setText("Выберите запись для подготовки запроса.")
+                return
+            where = ("Вкладка с датой добавляется в исходный документ профиля."
+                     if allow_doc and p.get("shared_doc") else
+                     "Запрос останется только на компьютере.")
             self.history_profile_note.setText(
-                f"Профиль «{p['name']}»: промт из него. Кнопка копирует готовый запрос "
-                f"для ИИ в буфер обмена. {where}")
+                f"Профиль «{p['name']}»: промт из него. {where}")
 
     def _open_summary(self):
         entry = self._selected_entry()

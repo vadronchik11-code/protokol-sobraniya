@@ -9,6 +9,9 @@ Audio is appended as raw PCM while recording and only wrapped into a .wav on
 close. If the program dies mid-meeting the .pcm is still complete and
 recoverable, whereas a half-written .wav would have a broken header.
 """
+import logging
+import os
+import tempfile
 import threading
 import wave
 from pathlib import Path
@@ -42,24 +45,47 @@ class ChannelAudio:
             self._frames += pcm.size
 
     def close(self):
-        """Seals the raw stream into a normal .wav anyone can open."""
+        """Seal PCM in bounded blocks; an incomplete WAV is never published.
+
+        On conversion failure the recoverable raw PCM is the real file to
+        index. Do not claim a WAV was created when the disk is full.
+        """
         with self._lock:
             if self._f is None:
-                return self.wav_path
+                return self._sealed_path
             self._f.close()
             self._f = None
-        try:
-            raw = self.pcm_path.read_bytes()
-            with wave.open(str(self.wav_path), "wb") as wf:
-                wf.setnchannels(1)
-                wf.setsampwidth(2)
-                wf.setframerate(SAMPLE_RATE)
-                wf.writeframes(raw)
-            self.pcm_path.unlink(missing_ok=True)
-        except Exception:
-            # Leave the .pcm in place - it still holds every sample.
-            pass
-        return self.wav_path
+            self._sealed_path = self.pcm_path
+            tmp = None
+            try:
+                with self.pcm_path.open("rb") as src:
+                    size = os.fstat(src.fileno()).st_size
+                    if size % 2 or size > 0xFFFFFFFF - 36:
+                        raise ValueError("PCM cannot be represented as 16-bit RIFF/WAV")
+                    with tempfile.NamedTemporaryFile(
+                            dir=self.wav_path.parent, prefix=self.wav_path.name + ".",
+                            suffix=".tmp", delete=False) as out:
+                        tmp = Path(out.name)
+                        with wave.open(out, "wb") as wf:
+                            wf.setparams((1, 2, SAMPLE_RATE, size // 2, "NONE", "not compressed"))
+                            while True:
+                                block = src.read(256 * 1024)
+                                if not block:
+                                    break
+                                wf.writeframesraw(block)
+                os.replace(tmp, self.wav_path)
+                tmp = None
+                self._sealed_path = self.wav_path
+                self.pcm_path.unlink(missing_ok=True)
+            except (OSError, EOFError, ValueError, wave.Error) as err:
+                logging.getLogger(__name__).warning("Could not finish audio finalization: %s", type(err).__name__)
+            finally:
+                if tmp is not None:
+                    try:
+                        tmp.unlink(missing_ok=True)
+                    except OSError:
+                        pass
+            return self._sealed_path
 
 
 def mix_session(stem, out_path=None):

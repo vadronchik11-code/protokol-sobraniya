@@ -53,8 +53,21 @@ def diarization_downloads():
     ]
 
 
+def usable_file(path: Path) -> bool:
+    """Quick local check for common broken git/zip downloads, not full ONNX validation."""
+    try:
+        if not path.is_file() or path.stat().st_size == 0:
+            return False
+        if path.stat().st_size <= 1024:
+            with path.open("rb") as f:
+                return not f.read(70).startswith(b"version https://git-lfs.github.com/spec/")
+        return True
+    except OSError:
+        return False
+
+
 def missing(downloads) -> list:
-    return [d for d in downloads if not d.path.exists()]
+    return [d for d in downloads if not usable_file(d.path)]
 
 
 def total_mb(downloads) -> float:
@@ -92,6 +105,8 @@ def _fetch(item: Download, done_before, total, on_progress, cancel):
                         share = (got / length) if length else 0.0
                         on_progress(done_before + item.size_mb * share, total,
                                     item.title)
+            if not usable_file(part) or (length and got != length):
+                raise RuntimeError(f"Файл {item.path.name} скачался не полностью. Повторите загрузку.")
     except urllib.error.URLError as e:
         part.unlink(missing_ok=True)
         raise RuntimeError(

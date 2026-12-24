@@ -69,7 +69,8 @@ class _Channel:
 class Recorder:
     def __init__(self, mic_index=None, loopback_index=None,
                  use_google_docs=False, on_event=None, on_status=None,
-                 responsiveness=DEFAULT_RESPONSIVENESS, live_words=True):
+                 responsiveness=DEFAULT_RESPONSIVENESS, live_words=True, expected_devices=(None, None),
+                 recording_profile_id=None, recording_local_only=True, recording_doc_id=None):
         # Exactly one device per channel. Several devices used to share one
         # queue, which concatenated their samples instead of mixing them: the
         # channel came out twice as long, mostly silent, with every timestamp
@@ -78,6 +79,10 @@ class Recorder:
         # channel" case is gone, and that one never worked.
         self.mic_index = mic_index
         self.loopback_index = loopback_index
+        self.expected_devices = expected_devices
+        self.recording_profile_id = recording_profile_id
+        self.recording_local_only = recording_local_only
+        self.recording_doc_id = recording_doc_id
         self.responsiveness = responsiveness
         self.use_google_docs = use_google_docs
         self.live_words = live_words
@@ -135,7 +140,10 @@ class Recorder:
             history.add_entry(
                 title=self._writer.title,
                 local_path=str(self._writer.path),
-                started_at=self._writer.started_at.isoformat(sep=" ", timespec="seconds"))
+                started_at=self._writer.started_at.isoformat(sep=" ", timespec="seconds"),
+                recording_profile_id=self.recording_profile_id,
+                recording_local_only=self.recording_local_only,
+                recording_doc_id=self.recording_doc_id)
 
             if self.use_google_docs and google_docs.is_configured():
                 try:
@@ -150,6 +158,10 @@ class Recorder:
                     self.on_status("doc_error", google_docs.describe_error(e))
 
             self._p = pyaudio.PyAudio()
+            from .recording_probe import verify_selected
+            for slot, idx in enumerate((self.mic_index, self.loopback_index)):
+                if idx is not None:
+                    verify_selected(self._p, idx, self.expected_devices[slot], slot == 1)
             self._audio_epoch = datetime.now()
             self._clock0 = time.monotonic()
             profile = segmenter_profile(self.responsiveness)
@@ -163,8 +175,8 @@ class Recorder:
                 if index is None:
                     continue
                 cap = AudioStreamCapture(self._p, index, kind)
+                self._streams.append(cap)  # Stop a partly opened stream if start raises.
                 cap.start()
-                self._streams.append(cap)
                 audio = ChannelAudio(stem.with_name(stem.name + suffix))
                 self._audio_sinks.append(audio)
                 self._channels.append(_Channel(kind, speaker, cap, profile, audio))
@@ -193,6 +205,17 @@ class Recorder:
             self.on_status("recording", self._doc_url)
         except Exception as e:
             traceback.print_exc()
+            self._abort_evt.set()
+            self._stop_evt.set()
+            for cap in self._streams:
+                try:
+                    cap.stop()
+                except Exception:
+                    traceback.print_exc()
+            try:
+                self.finalize(start_failed=True)
+            except Exception:
+                traceback.print_exc()
             self.on_status("error", str(e))
 
     def stop_capture(self):
@@ -259,7 +282,7 @@ class Recorder:
         except queue.Empty:
             pass
 
-    def finalize(self, timeout=None):
+    def finalize(self, timeout=None, *, start_failed=False):
         """Waits for the queue to drain (or abort), then closes the session."""
         with self._finalize_lock:
             if self._finalized:
@@ -286,16 +309,18 @@ class Recorder:
                 self._p = None
 
             audio_paths = {}
-            for sink, ch in zip(self._audio_sinks, self._channels):
+            for i, sink in enumerate(self._audio_sinks):
                 try:
                     # Keyed by channel, not by the person's name: the name can
                     # be changed later and the index would stop matching.
-                    audio_paths[ch.kind] = str(sink.close())
+                    saved_path = str(sink.close())
+                    if i < len(self._channels):
+                        audio_paths[self._channels[i].kind] = saved_path
                 except Exception:
                     traceback.print_exc()
 
-            note = None
-            if self._abort_evt.is_set() and self._work_q.qsize():
+            note = "Запись не запустилась: проверьте источники звука и модель." if start_failed else None
+            if not start_failed and self._abort_evt.is_set() and self._work_q.qsize():
                 note = ("--- запись остановлена, часть звука в конце осталась "
                         "нерасшифрованной ---")
             ended = self._writer.close(note) if self._writer else None
@@ -316,11 +341,13 @@ class Recorder:
                                          audio_epoch=self._audio_epoch.isoformat())
                 # The channels are stored apart; one file with both voices is
                 # what a person actually wants to play.
-                threading.Thread(target=self._safe_mix,
-                                 args=(self._writer.path.with_suffix(""),),
-                                 daemon=True).start()
+                if not start_failed:
+                    threading.Thread(target=self._safe_mix,
+                                     args=(self._writer.path.with_suffix(""),),
+                                     daemon=True).start()
             self._finalized = True
-        self.on_status("stopped")
+        if not start_failed:
+            self.on_status("stopped")
 
     @staticmethod
     def _safe_mix(stem):
@@ -383,6 +410,11 @@ class Recorder:
         """
         while True:
             stopping = self._stop_evt.is_set()
+            # Capture can already be stopped while recognition is still
+            # producing its last lines. Check the producer *before* draining:
+            # once it is done, this snapshot contains every final line.
+            worker = self._worker_thread
+            producer_done = stopping and (worker is None or not worker.is_alive())
             with self._doc_lock:
                 batch, self._doc_pending = self._doc_pending, []
             if batch and self._doc_url:
@@ -397,9 +429,13 @@ class Recorder:
                     self.on_status("doc_error",
                                    "Запись в Google Docs прервалась, дальше пишем только "
                                    "в локальный файл.\n" + google_docs.describe_error(e))
-            if stopping and not batch:
+            if producer_done:
                 return
-            self._stop_evt.wait(DOC_FLUSH_SECONDS)
+            if stopping:
+                # The stop event is already set: waiting on it would spin.
+                worker.join(timeout=DOC_FLUSH_SECONDS)
+            else:
+                self._stop_evt.wait(DOC_FLUSH_SECONDS)
 
     def _monitor_loop(self):
         """Watches for a channel that hears nothing at all, and for lost audio."""

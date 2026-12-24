@@ -502,7 +502,8 @@ class ProtocolMixin:
             return
         self._proto_running = True
         self.summary_btn.setEnabled(False)
-        local_only = settings.local_only()
+        _, allow_doc = autoprotocol.history_profile(entry, settings.local_only())
+        local_only = not allow_doc
         _set_state(self.summary_status, "dim", "Готовлю…")
 
         def stage(text):
@@ -546,8 +547,7 @@ class ProtocolMixin:
                 action=("Открыть файл", lambda: os.startfile(result.text_path)))
             _set_state(self.summary_status, "warn", "В документ не добавлено")
         else:
-            why = ("включён режим «только на компьютере»" if settings.local_only()
-                   else "в профиле не задан документ")
+            why = "без отправки во внешний документ"
             self.proto_banner.show_text(
                 f"Запрос для ИИ сохранён на компьютере ({why}).{copied}",
                 ok=True, action=("Открыть файл", lambda: os.startfile(result.text_path)))
@@ -563,18 +563,22 @@ class ProtocolMixin:
         if not transcript_path.exists():
             self._error("Файл не найден", str(transcript_path))
             return
-        profile = profiles.active()
+        profile, allow_doc = autoprotocol.history_profile(entry, settings.local_only())
         try:
             when = datetime.fromisoformat(entry["started_at"])
-        except Exception:
-            when = datetime.now()
+        except (KeyError, TypeError, ValueError):
+            self._error("Нет даты", "У записи нет корректной даты встречи.")
+            return
 
         # The copy is immediate; adding the tab (a network call) follows only
         # when the profile has a document and the meeting is not in it yet.
-        text = autoprotocol.manual_prompt(autoprotocol.read_transcript(transcript_path),
-                                          profile, when)
+        transcript = autoprotocol.read_transcript(transcript_path)
+        if not transcript.strip():
+            self._error("Нет текста", "В стенограмме нет текста — протокол делать не из чего.")
+            return
+        text = autoprotocol.manual_prompt(transcript, profile, when)
         QGuiApplication.clipboard().setText(text)
-        need_doc = autoprotocol.wants_doc(profile, settings.local_only()) \
+        need_doc = allow_doc and autoprotocol.wants_doc(profile, settings.local_only()) \
             and not entry.get("summary_doc_url")
         if need_doc:
             self._start_protocol(entry, profile, copy=True)
