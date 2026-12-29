@@ -1,0 +1,5 @@
+Qt 6.12.0, PySide6 Essentials and shiboken6: LGPL-3.0 option (unmodified, dynamically linked).
+Qt source: https://download.qt.io/official_releases/qt/6.12/6.12.0/single/
+PySide6/shiboken source: https://code.qt.io/cgit/pyside/pyside-setup.git/tag/?h=v6.12.0
+Qt and PySide6 source repositories: https://github.com/qt/qtbase and https://code.qt.io/cgit/pyside/pyside-setup.git/
+The user may replace compatible Qt/PySide runtime DLLs in the installed application and debug such modifications. See LGPL-3.0.txt and GPL-3.0.txt.
