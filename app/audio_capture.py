@@ -80,6 +80,9 @@ class AudioStreamCapture:
         self.emitted = 0
         self._stream = None
         self._stop_evt = threading.Event()
+        # Optional Recorder pause gate: erase paused PCM before it enters the
+        # stateful resampler, otherwise its filter can leak a tail on resume.
+        self.pause_event = None
         # Stateful anti-aliased resampler: plain interpolation would fold
         # out-of-band content (these devices run at 48/96 kHz) straight into
         # the speech band and degrade recognition.
@@ -93,8 +96,14 @@ class AudioStreamCapture:
             samples = np.frombuffer(in_data, dtype=np.int16).astype(np.float32) / 32768.0
             if self.channels > 1:
                 samples = samples.reshape(-1, self.channels).mean(axis=1)
+            gate = self.pause_event
+            paused = gate is not None and gate.is_set()
+            if paused:
+                samples = np.zeros_like(samples)
             if self._resampler is not None:
                 samples = self._resampler.resample_chunk(samples)
+            if paused or (gate is not None and gate.is_set()):
+                samples = np.zeros_like(samples)
             if samples.size:
                 self.emitted += samples.size
                 self.out_queue.put(np.asarray(samples, dtype=np.float32))

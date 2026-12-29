@@ -68,7 +68,9 @@ def _save(entries):
 def add_entry(title: str, local_path: str, started_at: str, ended_at: str = "",
               google_doc_url: str | None = None, audio_paths: dict | None = None,
               recording_profile_id: str | None = None, recording_local_only: bool | None = None,
-              recording_doc_id: str | None = None):
+              recording_doc_id: str | None = None, asr_engine: str | None = None,
+              asr_engine_map: dict | None = None, asr_draft_map: dict | None = None,
+              asr_runtime: str | None = None, untranscribed_batches: int | None = None):
     """Records the session. Called when it starts, so a crash mid-meeting still
     leaves the recording in the list, and again when it ends."""
     key = _relative(local_path)
@@ -94,6 +96,16 @@ def add_entry(title: str, local_path: str, started_at: str, ended_at: str = "",
             entry["recording_doc_id"] = recording_doc_id
         if recording_local_only is not None:
             entry["recording_local_only"] = recording_local_only
+        if asr_engine is not None:
+            entry["asr_engine"] = asr_engine
+        if asr_engine_map is not None:
+            entry["asr_engine_map"] = dict(asr_engine_map)
+        if asr_draft_map is not None:
+            entry["asr_draft_map"] = dict(asr_draft_map)
+        if asr_runtime is not None:
+            entry["asr_runtime"] = asr_runtime
+        if untranscribed_batches is not None:
+            entry["untranscribed_batches"] = int(untranscribed_batches)
         _save(entries)
 
 

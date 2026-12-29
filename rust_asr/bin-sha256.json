@@ -1,0 +1,27 @@
+[
+  {
+    "sha256": "646aa87f06de98a2f06124d5961cf558c2fb0c3e0c43a2ce3c320afba828eb50",
+    "bytes": 285696,
+    "file": "rust-asr.exe"
+  },
+  {
+    "sha256": "7f66f939a881baf4f46a2216496798edf4a1429878b646d12674aa62f27d8a25",
+    "bytes": 17799168,
+    "file": "onnxruntime.dll"
+  },
+  {
+    "sha256": "551d0e1fe4c227d8542314ba718d52f4379e0c7bfe729a37c59833a884e27b4d",
+    "bytes": 104960,
+    "file": "onnxruntime_providers_shared.dll"
+  },
+  {
+    "sha256": "300e0c88400903fc4cfc88be88a8ae587a24cc658653e0e1fd1c2b8dbbc68557",
+    "bytes": 4605952,
+    "file": "sherpa-onnx-c-api.dll"
+  },
+  {
+    "sha256": "02ca46060f65d7d50f3448e7e67e608b0547c9acb274cba2f5cc6936521352b0",
+    "bytes": 259584,
+    "file": "sherpa-onnx-cxx-api.dll"
+  }
+]

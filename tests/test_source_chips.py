@@ -47,6 +47,7 @@ class Harness(QWidget):
         self.pause_btn, self.source_refresh_btn = QPushButton(), QPushButton()
         self.source_check_buttons = [QPushButton(), QPushButton()]
         self.profile_switch, self._reset_pause, self._warn = Mock(), Mock(), Mock()
+        self._sync_asr_controls = Mock()
         lay = QVBoxLayout(self)
         for w in (self.chip_mic, self.chip_loop):
             lay.addWidget(w)

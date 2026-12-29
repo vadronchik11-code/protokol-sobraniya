@@ -1,0 +1,6 @@
+/.cargo-local/
+/.build-sdk/
+/.native-archives/
+/target/
+*.pdb
+__pycache__/

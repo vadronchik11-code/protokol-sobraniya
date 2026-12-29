@@ -1,11 +1,8 @@
-"""GigaAM v3 e2e backend - Russian ASR running on the CPU via sherpa-onnx.
+"""Local GigaAM v3 / v4 E2E RNNT via sherpa-onnx, CPU only.
 
-Chosen over Parakeet after measuring both: same word accuracy, ~4x faster,
-needs no GPU at all, and its output already carries punctuation, casing and
-"ё". Because the vocabulary is Cyrillic-only it also cannot drift into English,
-which the previous engine occasionally did.
-
-The model is Russian-only - that is the trade for all of the above.
+Both engines here decode completed utterance windows with full context. v4 is
+bilingual; this is not its stateful streaming export. The v3 encoder and v4
+encoder are independently quantized; the rest of each RNNT stays separate.
 """
 import os
 import re
@@ -14,8 +11,10 @@ import threading
 import numpy as np
 
 from .paths import MODELS_DIR
+from . import settings
 
-MODEL_DIR = MODELS_DIR / "gigaam-v3-e2e"
+MODEL_DIR = MODELS_DIR / "gigaam-v3-e2e"  # compatibility: v3 directory
+V4_MODEL_DIR = MODELS_DIR / "gigaam-v4-rnnt"
 REQUIRED = ("encoder.int8.onnx", "decoder.onnx", "joiner.onnx", "tokens.txt")
 
 SAMPLE_RATE = 16000
@@ -23,12 +22,34 @@ SAMPLE_RATE = 16000
 WORD_SPLIT_GAP = 0.8
 
 
-def is_available() -> bool:
-    from .model_download import usable_file
-    return all(usable_file(MODEL_DIR / f) for f in REQUIRED)
+def model_dir(engine_id=None):
+    engine_id = settings.resolve_asr_engine(engine_id)
+    if engine_id == "hybrid":
+        raise ValueError("Hybrid requires independent model instances per channel")
+    return V4_MODEL_DIR if engine_id == settings.ASR_V4 else MODEL_DIR
 
 
-def default_threads() -> int:
+def _model_problems(engine_id, verify_hash=False):
+    from .model_download import usable_file, V4_MODEL_FILES
+
+    base = model_dir(engine_id)
+    bad = []
+    for name in REQUIRED:
+        size, digest = V4_MODEL_FILES[name] if engine_id == settings.ASR_V4 else (None, None)
+        if not usable_file(base / name, size, digest if verify_hash else None):
+            bad.append(name)
+    return bad
+
+
+def is_available(engine_id=None) -> bool:
+    """Cheap readiness check; exact v4 integrity is checked before model load."""
+    engine_id = settings.resolve_asr_engine(engine_id)
+    if engine_id == "hybrid":
+        return is_available(settings.ASR_V3) and is_available(settings.ASR_V4)
+    return not _model_problems(engine_id)
+
+
+def default_threads(engine_id=None) -> int:
     """Threads for recognition: a saved measured value, or a careful guess.
 
     More threads is NOT faster here, which is the opposite of what it looks
@@ -50,8 +71,8 @@ def default_threads() -> int:
     threads are left to the call itself - starving the meeting to transcribe
     it would be absurd.
     """
-    from . import settings
-    saved = settings.cpu_threads()
+    # The v3 measured optimum is not transferred to v4.
+    saved = settings.cpu_threads(engine_id)
     if saved:
         return max(1, min(saved, os.cpu_count() or saved))
     cores = os.cpu_count() or 4
@@ -66,7 +87,8 @@ def thread_candidates() -> list:
     return out or [1]
 
 
-def benchmark_threads(samples_16k, candidates=None, on_progress=None, cancel=None):
+def benchmark_threads(samples_16k, candidates=None, on_progress=None, cancel=None,
+                      engine_id=None):
     """Times the engine at each thread count on real audio.
 
     Returns (best_threads, [(threads, times_realtime), ...]). The caller keeps
@@ -75,6 +97,9 @@ def benchmark_threads(samples_16k, candidates=None, on_progress=None, cancel=Non
     """
     import time
 
+    engine_id = settings.resolve_asr_engine(engine_id)
+    if engine_id == "hybrid":
+        raise ValueError("Benchmark v3 and v4 separately before selecting Hybrid")
     candidates = candidates or thread_candidates()
     audio = np.ascontiguousarray(samples_16k, dtype=np.float32)
     seconds = audio.size / SAMPLE_RATE
@@ -84,7 +109,7 @@ def benchmark_threads(samples_16k, candidates=None, on_progress=None, cancel=Non
             raise InterruptedError("подбор прерван")
         if on_progress:
             on_progress(i, len(candidates), threads)
-        engine = GigaAmTranscriber(threads=threads)
+        engine = GigaAmTranscriber(threads=threads, engine_id=engine_id)
         try:
             engine.transcribe_words(audio[:SAMPLE_RATE * 2])  # warm-up
             # Best of three, not an average: a run that was slowed down by
@@ -122,22 +147,35 @@ def _pick(results):
 class GigaAmTranscriber:
     """Same interface as the other backends: transcribe() -> [(text, start, end)]."""
 
-    def __init__(self, threads: int | None = None):
-        if not is_available():
-            missing = [f for f in REQUIRED if not (MODEL_DIR / f).exists()]
-            raise RuntimeError(f"модель GigaAM не найдена: нет {', '.join(missing)}")
+    def __init__(self, threads: int | None = None, engine_id=None):
+        self.engine_id = settings.resolve_asr_engine(engine_id)
+        self.model_dir = model_dir(self.engine_id)
+        # A same-size damaged v4 file also fails before native code sees it.
+        # Never silently replace a chosen model with a different one.
+        missing = _model_problems(self.engine_id, verify_hash=True)
+        if missing:
+            raise RuntimeError(
+                f"Модель {self.engine_id} отсутствует или повреждена: "
+                f"{', '.join(missing)}. Проверьте файлы модели.")
         import sherpa_onnx
 
-        self.threads = threads or default_threads()
+        self.threads = threads or default_threads(self.engine_id)
         self._lock = threading.Lock()
+        # v4's author-supported full-context input is 30 s; both current
+        # segmenter profiles stay within this bound.
+        kwargs = {}
+        if self.engine_id == settings.ASR_V4:
+            self.MAX_SECONDS = 30.0
+            kwargs["feature_dim"] = 64
         self._recognizer = sherpa_onnx.OfflineRecognizer.from_transducer(
-            encoder=str(MODEL_DIR / "encoder.int8.onnx"),
-            decoder=str(MODEL_DIR / "decoder.onnx"),
-            joiner=str(MODEL_DIR / "joiner.onnx"),
-            tokens=str(MODEL_DIR / "tokens.txt"),
+            encoder=str(self.model_dir / "encoder.int8.onnx"),
+            decoder=str(self.model_dir / "decoder.onnx"),
+            joiner=str(self.model_dir / "joiner.onnx"),
+            tokens=str(self.model_dir / "tokens.txt"),
             num_threads=self.threads,
             provider="cpu",
             model_type="nemo_transducer",
+            **kwargs,
         )
 
     # The model is an offline transducer trained on utterance-length input and
@@ -170,11 +208,28 @@ class GigaAmTranscriber:
             text = (result.text or "").strip()
             if not text:
                 return []
-            # No per-token timing: the batch is one word-shaped blob.
+            if self.engine_id == settings.ASR_V4:
+                # The clean pass relies on word times for diarization. Do not
+                # turn an entire recognized v4 batch into one fictional word.
+                raise RuntimeError("GigaAM v4 не вернула временные метки слов.")
+            # Retain v3's historical fallback for that engine.
             return [(text, 0.0, len(audio) / SAMPLE_RATE)]
 
         durations = list(getattr(result, "durations", None) or [])
-        return _words(tokens, stamps, durations)
+        words = _words(tokens, stamps, durations)
+        if self.engine_id == settings.ASR_V4:
+            # Frame rounding may cross the final waveform by one step. Keep
+            # word events on the actual audio timeline; reject gross errors.
+            total = len(audio) / SAMPLE_RATE
+            if (not np.isfinite(stamps).all()
+                    or any(b < a for a, b in zip(stamps, stamps[1:]))
+                    or any(not np.isfinite((start, end)).all()
+                           or start < -0.12 or end < start or end > total + 0.12
+                           for _, start, end in words)):
+                raise RuntimeError("GigaAM v4 вернула некорректные временные метки.")
+            words = [(word, max(0.0, min(total, start)),
+                      max(0.0, min(total, end))) for word, start, end in words]
+        return words
 
     def transcribe(self, samples_16k: np.ndarray, context: str | None = None):
         return _group(self.transcribe_words(samples_16k))
@@ -218,6 +273,7 @@ def _words(tokens, stamps, durations):
     for i, (tok, start) in enumerate(zip(tokens, stamps)):
         end = start + durations[i] if i < len(durations) else (
             stamps[i + 1] if i + 1 < len(stamps) else start)
+        tok = tok.replace("▁", " ")
         if tok.startswith(" ") or not words:
             words.append([tok, start, end])
         else:

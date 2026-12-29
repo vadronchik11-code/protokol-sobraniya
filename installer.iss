@@ -1,4 +1,4 @@
-; Установщик «Протокола собрания».
+﻿; Установщик «Протокола собрания».
 ;
 ; Ставится в папку пользователя, а не в Program Files: программа пишет рядом с
 ; собой — записи встреч, модели, словарь, настройки — и из Program Files для
@@ -9,7 +9,7 @@
 ; он нужен один раз.
 
 #define AppName "Протокол собрания"
-#define AppVersion "1.2.0"
+#define AppVersion "4.0.0"
 #define AppExe "Протокол собрания.exe"
 
 ; Два варианта из одного набора файлов:
@@ -43,7 +43,7 @@ DisableProgramGroupPage=yes
 DisableDirPage=no
 PrivilegesRequired=lowest
 OutputDir=installer
-OutputBaseFilename={#OutName}
+OutputBaseFilename=Protokol-sobraniya-4.0.0-setup
 SetupIconFile=app.ico
 UninstallDisplayIcon={app}\{#AppExe}
 Compression=lzma2/max

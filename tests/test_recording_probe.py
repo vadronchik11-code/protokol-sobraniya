@@ -52,42 +52,42 @@ class ProbeTests(unittest.TestCase):
                 self.assertEqual(usable_file(path),expected)
 
     def test_partial_audio_start_releases_both_devices_and_no_success_event(self):
-        # Execute real Recorder setup/finalize using fakes so CI cannot open a device.
-        import datetime as dt, threading, queue, time
-        source=ast.parse((ROOT/"app/recorder.py").read_text(encoding="utf-8"))
-        cls=next(n for n in source.body if getattr(n,"name","")=="Recorder")
-        methods=[n for n in cls.body if getattr(n,"name","") in ("_run","finalize")]
+        # Actual Recorder construction and cleanup; device/session side effects
+        # are fakes. This preserves the former AST test's assertions and checks
+        # the new per-channel route and snapshot metadata.
+        import datetime as dt, tempfile
+        from app import recorder as module, recording_probe
+        from unittest.mock import patch
         cap1,cap2,engine,pa,sink=Mock(),Mock(),Mock(),Mock(),Mock()
         cap2.start.side_effect=OSError("explicit fake failure")
-        import tempfile
         with tempfile.TemporaryDirectory() as d:
             writer=Mock(); writer.title="test"; writer.path=Path(d)/"test.txt"
             writer.started_at=dt.datetime.now()
-            scope=dict(__package__="app",datetime=dt.datetime,time=time,build_transcriber=lambda:engine,glossary=Mock(),
-                SessionWriter=lambda **kw:writer,history=Mock(),pyaudio=types.SimpleNamespace(PyAudio=lambda:pa),
-                segmenter_profile=Mock(),settings=Mock(),AudioStreamCapture=Mock(side_effect=[cap1,cap2]),ChannelAudio=Mock(return_value=sink),
-                _Channel=Mock(return_value=types.SimpleNamespace(kind="mic")),traceback=Mock(),threading=threading)
-            temp_cls=ast.ClassDef(name="Stub",bases=[],keywords=[],body=methods,decorator_list=[])
-            module=ast.fix_missing_locations(ast.Module(body=[temp_cls],type_ignores=[]))
-            exec(compile(module,"<recorder>","exec"),scope)
-            rec=scope["Stub"]()
-            rec.mic_index,rec.loopback_index,rec.expected_devices=0,1,(None,None)
-            rec.use_google_docs=rec._finalized=False
-            rec.recording_profile_id=rec.recording_doc_id=None
-            rec.recording_local_only=True
-            rec._doc_url=rec._worker_thread=rec._doc_thread=None
-            rec._streams,rec._channels,rec._audio_sinks,rec._segment_threads=[],[],[],[]
-            rec._stop_evt,rec._abort_evt=threading.Event(),threading.Event()
-            rec._finalize_lock,rec._work_q=threading.Lock(),queue.Queue()
-            rec.on_status,rec.on_event,rec.responsiveness=Mock(),Mock(),"balanced"
-            rec._run()
-            for cap in (cap1,cap2): cap.stop.assert_called_once()
-            pa.terminate.assert_called_once()
-            sink.close.assert_called_once()
-            engine.close.assert_called_once()
-            self.assertTrue(rec._finalized)
-            self.assertEqual(rec.on_status.call_args.args,("error","explicit fake failure"))
-            self.assertNotIn(("stopped",),[c.args for c in rec.on_status.call_args_list])
+            with patch.object(module, "build_transcriber", return_value=engine) as build, \
+                 patch.object(module.glossary, "load", return_value=None), \
+                 patch.object(module, "SessionWriter", return_value=writer), \
+                 patch.object(module, "history", new=Mock()) as hist, \
+                 patch.object(module.pyaudio, "PyAudio", return_value=pa), \
+                 patch.object(module.settings, "host_name", return_value="Mock host"), \
+                 patch.object(recording_probe, "verify_selected"), \
+                 patch.object(module, "AudioStreamCapture", side_effect=[cap1,cap2]), \
+                 patch.object(module, "ChannelAudio", return_value=sink), \
+                 patch.object(module.traceback, "print_exc"):
+                rec=module.Recorder(mic_index=0,loopback_index=1,use_google_docs=False,
+                                    engine_id="gigaam-v4-e2e",on_status=Mock(),on_event=Mock())
+                rec._run()
+                build.assert_called_once_with(engine_id=rec.engine_id)
+                self.assertGreaterEqual(len(hist.add_entry.call_args_list),2)
+                for call in hist.add_entry.call_args_list:
+                    self.assertEqual(call.kwargs["asr_engine"],rec.engine_id)
+                    self.assertEqual(call.kwargs["asr_engine_map"],{"mic":rec.engine_id,"loopback":rec.engine_id})
+                for cap in (cap1,cap2): cap.stop.assert_called_once()
+                pa.terminate.assert_called_once()
+                sink.close.assert_called_once()
+                engine.close.assert_called_once()
+                self.assertTrue(rec._finalized)
+                self.assertEqual(rec.on_status.call_args.args,("error","explicit fake failure"))
+                self.assertNotIn(("stopped",),[c.args for c in rec.on_status.call_args_list])
 
     def test_bad_device_is_not_just_silence(self):
         audio=Mock()

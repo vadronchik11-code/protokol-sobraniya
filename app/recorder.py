@@ -13,13 +13,16 @@ from .audio_capture import AudioStreamCapture
 from .segmenter import UtteranceSegmenter
 from .session_writer import SessionWriter
 from .transcriber import (DEFAULT_RESPONSIVENESS, build_transcriber,
-                          segmenter_profile, max_adaptive_target)
+                          segmenter_profile, max_adaptive_target,
+                          engine_map, draft_engine_map, channel_transcriber,
+                          runtime_status)
 
 CONTEXT_CHARS = 200
 
 # When the queue grows, batches are enlarged (fewer, fuller calls); when it is
 # empty they shrink again for lower latency. The ceiling is engine-specific.
 BACKLOG_GROW_AT = 2
+MAX_PENDING_BATCHES = 32
 
 # A channel that has not heard a single voice for this long is almost certainly
 # wired to the wrong device. Two whole meetings were recorded against a silent
@@ -40,8 +43,21 @@ DOC_FLUSH_SECONDS = 5.0
 # its tail. Cost grows with the length decoded - measured 47 ms at half a
 # second, 250 ms at seven, 772 ms at twenty-five - so the tail is capped. The
 # batch itself rarely exceeds seven seconds anyway.
-PARTIAL_INTERVAL = 0.5
+PARTIAL_INTERVAL = 0.35
 PARTIAL_TAIL_SECONDS = 8.0
+PARTIAL_POLL = 0.04
+
+
+class _PauseGateQueue(queue.Queue):
+    """Apply the pause at capture enqueue time, including buffered resampler output."""
+    def __init__(self, pause_evt):
+        super().__init__()
+        self.pause_evt = pause_evt
+
+    def put(self, item, block=True, timeout=None):
+        if self.pause_evt.is_set():
+            item = np.zeros_like(item)
+        return super().put(item, block=block, timeout=timeout)
 
 
 class _Channel:
@@ -64,13 +80,22 @@ class _Channel:
         self.level_at = 0.0
         self.silent_warned = False
         self.partial_text = ""
+        # One channel, one draft generation. Closed utterances keep their
+        # generation; subsequent drafts cannot be erased by their late final.
+        self.draft_lock = threading.RLock()
+        self.draft_epoch = 0
+        self.display_epoch = None
+        self.feed_revision = 0
+        self.last_draft_snapshot = None
+        self.next_draft_at = 0.0
 
 
 class Recorder:
     def __init__(self, mic_index=None, loopback_index=None,
                  use_google_docs=False, on_event=None, on_status=None,
                  responsiveness=DEFAULT_RESPONSIVENESS, live_words=True, expected_devices=(None, None),
-                 recording_profile_id=None, recording_local_only=True, recording_doc_id=None):
+                 recording_profile_id=None, recording_local_only=True, recording_doc_id=None,
+                 engine_id=None):
         # Exactly one device per channel. Several devices used to share one
         # queue, which concatenated their samples instead of mixing them: the
         # channel came out twice as long, mostly silent, with every timestamp
@@ -83,12 +108,18 @@ class Recorder:
         self.recording_profile_id = recording_profile_id
         self.recording_local_only = recording_local_only
         self.recording_doc_id = recording_doc_id
+        # Freeze the selected ASR for this session; later UI changes cannot affect it.
+        self.engine_id = settings.resolve_asr_engine(engine_id)
+        self.engine_map = engine_map(self.engine_id)
+        self.draft_map = draft_engine_map(self.engine_id)
         self.responsiveness = responsiveness
         self.use_google_docs = use_google_docs
         self.live_words = live_words
         # What the grey draft is doing, so the window can say why it is absent:
         # "off" (switched off), "on", "busy" (paused while recognition lags).
         self.draft_state = "on" if live_words else "off"
+        self.draft_states = {kind: ("on" if live_words else "off")
+                             for kind in ("mic", "loopback")}
         self.on_event = on_event or (lambda kind, payload: None)
         self.on_status = on_status or (lambda status, detail=None: None)
 
@@ -100,6 +131,11 @@ class Recorder:
         self._monitor_thread = None
         self._partial_thread = None
         self._stop_evt = threading.Event()
+        # Separate capture drain signal: stopping UI does not imply the
+        # capture callbacks have finished delivering their last audio.
+        self._capture_stopped_evt = threading.Event()
+        self._capture_stop_lock = threading.Lock()
+        self._final_active = threading.Event()
         self._pause_evt = threading.Event()
         self._abort_evt = threading.Event()
         self._writer = None
@@ -107,7 +143,12 @@ class Recorder:
         self._doc_lock = threading.Lock()
         self._doc_pending = []
         self._doc_thread = None
-        self._work_q: "queue.Queue" = queue.Queue()
+        self._work_q: "queue.Queue" = queue.Queue(maxsize=MAX_PENDING_BATCHES)
+        self._skip_lock = threading.Lock()
+        self._overflow_batches = 0
+        self._skipped_batches = 0
+        self._overflow_reported = False
+        self._last_runtime_status = ""
         self._audio_epoch = None
         self._clock0 = None
         self._stop_at = None
@@ -128,7 +169,8 @@ class Recorder:
     def _run(self):
         try:
             self.on_status("loading_model")
-            transcriber = self._transcriber = build_transcriber()
+            transcriber = self._transcriber = build_transcriber(engine_id=self.engine_id)
+            self._report_runtime(transcriber)
             # The engine takes no hotword list, so names and jargon can only
             # be repaired after the fact.
             self._glossary = glossary.load()
@@ -143,7 +185,11 @@ class Recorder:
                 started_at=self._writer.started_at.isoformat(sep=" ", timespec="seconds"),
                 recording_profile_id=self.recording_profile_id,
                 recording_local_only=self.recording_local_only,
-                recording_doc_id=self.recording_doc_id)
+                recording_doc_id=self.recording_doc_id,
+                asr_engine=self.engine_id,
+                asr_engine_map=self.engine_map,
+                asr_draft_map=self.draft_map,
+                asr_runtime=self._last_runtime_status)
 
             if self.use_google_docs and google_docs.is_configured():
                 try:
@@ -168,6 +214,8 @@ class Recorder:
             stem = self._writer.path.with_suffix("")
 
             host = settings.host_name()
+            if host == "Собеседники":
+                host += " (микрофон)"
             for index, speaker, kind, suffix in (
                 (self.mic_index, host, "mic", "_я.wav"),
                 (self.loopback_index, "Собеседники", "loopback", "_собеседники.wav"),
@@ -176,6 +224,8 @@ class Recorder:
                     continue
                 cap = AudioStreamCapture(self._p, index, kind)
                 self._streams.append(cap)  # Stop a partly opened stream if start raises.
+                cap.out_queue = _PauseGateQueue(self._pause_evt)
+                cap.pause_event = self._pause_evt
                 cap.start()
                 audio = ChannelAudio(stem.with_name(stem.name + suffix))
                 self._audio_sinks.append(audio)
@@ -212,6 +262,7 @@ class Recorder:
                     cap.stop()
                 except Exception:
                     traceback.print_exc()
+            self._capture_stopped_evt.set()
             try:
                 self.finalize(start_failed=True)
             except Exception:
@@ -219,11 +270,20 @@ class Recorder:
             self.on_status("error", str(e))
 
     def stop_capture(self):
-        """Stops listening immediately. Returns pending batches still queued."""
-        self._stop_at = time.monotonic()
-        self._stop_evt.set()
-        for cap in self._streams:
-            cap.stop()
+        """Stop capture and invalidate drafts; queued PCM still drains."""
+        with self._capture_stop_lock:
+            if not self._capture_stopped_evt.is_set():
+                self._stop_at = time.monotonic()
+                self._stop_evt.set()
+                self._clear_drafts()
+                try:
+                    for cap in self._streams:
+                        try:
+                            cap.stop()
+                        except Exception:
+                            traceback.print_exc()
+                finally:
+                    self._capture_stopped_evt.set()
         return self.pending_batches()
 
     # ---------- pause ----------
@@ -233,6 +293,7 @@ class Recorder:
         in step with the clock; what arrives meanwhile is replaced by silence,
         so nothing said during a pause is recorded or recognised."""
         self._pause_evt.set()
+        self._clear_drafts()
 
     def resume(self):
         now = time.time()
@@ -273,14 +334,25 @@ class Recorder:
         per = self._seconds_per_batch or 10.0
         return self.pending_batches() * per
 
+    def _note_skipped(self, count=1, *, overflow=False):
+        with self._skip_lock:
+            if overflow:
+                self._overflow_batches += count
+            else:
+                self._skipped_batches += count
+
     def abort_pending(self):
-        """Drops everything still queued - transcript keeps what was already written."""
+        """Explicit user decision: keep audio, discard pending live ASR."""
         self._abort_evt.set()
+        self._clear_drafts()
+        count = 0
         try:
             while True:
                 self._work_q.get_nowait()
+                count += 1
         except queue.Empty:
             pass
+        self._note_skipped(count)
 
     def finalize(self, timeout=None, *, start_failed=False):
         """Waits for the queue to drain (or abort), then closes the session."""
@@ -288,10 +360,22 @@ class Recorder:
             if self._finalized:
                 return
             self._stop_evt.set()
+            if not self._capture_stopped_evt.is_set():
+                self.stop_capture()
+            # Do not close PCM sinks, the recognizer or the writer while any
+            # producer/consumer can still touch them.
             for t in self._segment_threads:
-                t.join(timeout=15)
+                t.join(timeout=timeout)
+                if t.is_alive():
+                    raise TimeoutError("Не завершилась запись звука; файлы ещё открыты.")
+            if self._partial_thread:
+                self._partial_thread.join(timeout=timeout)
+                if self._partial_thread.is_alive():
+                    raise TimeoutError("Не завершился поток черновика.")
             if self._worker_thread:
                 self._worker_thread.join(timeout=timeout)
+                if self._worker_thread.is_alive():
+                    raise TimeoutError("Распознавание ещё не завершилось; файлы не закрыты.")
             if self._doc_thread:
                 self._doc_thread.join(timeout=30)
             if self._transcriber is not None:
@@ -320,9 +404,10 @@ class Recorder:
                     traceback.print_exc()
 
             note = "Запись не запустилась: проверьте источники звука и модель." if start_failed else None
-            if not start_failed and self._abort_evt.is_set() and self._work_q.qsize():
-                note = ("--- запись остановлена, часть звука в конце осталась "
-                        "нерасшифрованной ---")
+            skipped = self._overflow_batches + self._skipped_batches + self._engine_errors
+            if not start_failed and skipped:
+                note = (f"--- {skipped} фрагм. звука не попало в оперативную "
+                        "расшифровку; звук сохранён для чистового прохода ---")
             ended = self._writer.close(note) if self._writer else None
 
             if self._writer:
@@ -333,6 +418,11 @@ class Recorder:
                     ended_at=ended.isoformat(sep=" ", timespec="seconds") if ended else "",
                     google_doc_url=self._doc_url,
                     audio_paths=audio_paths,
+                    asr_engine=self.engine_id,
+                    asr_engine_map=self.engine_map,
+                    asr_draft_map=self.draft_map,
+                    asr_runtime=self._last_runtime_status,
+                    untranscribed_batches=skipped,
                 )
                 # Where sample 0 of the audio sits on the clock, so a line of
                 # text can later be matched to its moment in the sound.
@@ -362,44 +452,117 @@ class Recorder:
         return self._glossary
 
     # ---------- workers ----------
-    def _partial_loop(self, transcriber):
-        """Keeps a live draft of the phrase each channel is in the middle of.
+    def _report_runtime(self, transcriber):
+        status = runtime_status(transcriber)
+        if status and status != self._last_runtime_status:
+            self._last_runtime_status = status
+            self.on_status("asr_runtime", status)
 
-        Drafts are cosmetic: they are never written to the file and never
-        allowed to slow down real recognition. If the queue has started to
-        build up they stop entirely until it drains - a prettier live view is
-        not worth falling behind the meeting.
+    def _partial_loop(self, transcriber):
+        """Round-robin, deadline-aware draft lane; at most one inference at once.
+
+        No PCM is mixed. Even simultaneous speakers have independent drafts.
+        Finals have priority and no draft is appended to the archive.
         """
-        while not self._stop_evt.wait(PARTIAL_INTERVAL):
+        cursor = 0
+        channels = tuple(self._channels)
+        while not self._stop_evt.wait(PARTIAL_POLL):
             if self._abort_evt.is_set():
                 return
-            busy = self.pending_batches() >= BACKLOG_GROW_AT
+            if self._pause_evt.is_set():
+                self.draft_state = "off"
+                for ch in channels:
+                    self.draft_states[ch.kind] = "off"
+                continue
+            busy = self.pending_batches() >= BACKLOG_GROW_AT or self._final_active.is_set()
             self.draft_state = "busy" if busy else "on"
-            # Only the channel that spoke most recently gets a draft. Decoding
-            # both would double the cost for nothing: people take turns, and a
-            # draft of the side that stopped talking is already stale. It also
-            # keeps the engine free - two channels at this cadence would
-            # saturate it and starve the real batches.
-            speaking = max(self._channels, key=lambda c: c.last_voice,
-                           default=None) if self._channels else None
-            for ch in self._channels:
-                audio = (ch.segmenter.pending_audio(PARTIAL_TAIL_SECONDS)
-                         if ch is speaking and not busy else None)
-                if audio is None:
-                    self._set_partial(ch, "")
-                    continue
-                try:
-                    text = transcriber.transcribe_partial(audio)
-                except Exception:
-                    traceback.print_exc()
-                    return
+            if busy:
+                for ch in channels:
+                    self.draft_states[ch.kind] = "busy"
+                # Preserve both existing drafts while waiting for the worker;
+                # a corresponding committed utterance alone clears its draft.
+                continue
+            if not channels:
+                continue
+            now = time.monotonic()
+            chosen = None
+            # Advance cyclically from the last attempted source. One slow
+            # channel cannot starve the other, even if they overlap.
+            for i in range(len(channels)):
+                idx = (cursor + i) % len(channels)
+                ch = channels[idx]
+                with ch.draft_lock:
+                    if now < ch.next_draft_at:
+                        continue
+                    marker = (ch.draft_epoch, ch.feed_revision)
+                    if marker == ch.last_draft_snapshot:
+                        continue
+                    limit = (4.0 if self.engine_id == settings.ASR_HYBRID
+                             and self.responsiveness == "fast" else PARTIAL_TAIL_SECONDS)
+                    audio = ch.segmenter.pending_audio(limit)
+                    if audio is None or audio.size < SAMPLE_RATE * 0.3:
+                        self.draft_states[ch.kind] = "waiting"
+                        continue
+                    ch.next_draft_at = now + PARTIAL_INTERVAL
+                    chosen = (ch, marker, audio)
+                    cursor = (idx + 1) % len(channels)
+                    break
+            if chosen is None:
+                continue
+            ch, marker, audio = chosen
+            # The worker may have become busy after the snapshot.
+            if self._final_active.is_set() or self.pending_batches() >= BACKLOG_GROW_AT:
+                continue
+            try:
+                text = channel_transcriber(transcriber, ch.kind, draft=True).transcribe_partial(audio)
+                self._report_runtime(transcriber)
+            except Exception:
+                # A cosmetic inference must never disable the durable worker
+                # or the other channel. Wait for fresh audio before retrying.
+                traceback.print_exc()
+                with ch.draft_lock:
+                    ch.last_draft_snapshot = marker
+                    self.draft_states[ch.kind] = "error"
+                continue
+            with ch.draft_lock:
                 if text is not None:
-                    self._set_partial(ch, text.strip())
+                    ch.last_draft_snapshot = marker
+                    # Utterance boundary, pause and stop invalidate older
+                    # snapshots. New PCM within the same utterance is fine.
+                    if (marker[0] == ch.draft_epoch
+                            and not self._stop_evt.is_set()
+                            and not self._abort_evt.is_set()
+                            and not self._pause_evt.is_set()):
+                        self._set_partial(ch, text.strip(), marker[0])
+                        self.draft_states[ch.kind] = "on"
+                else:
+                    self.draft_states[ch.kind] = "busy"
 
-    def _set_partial(self, ch: _Channel, text):
-        if text != ch.partial_text:
-            ch.partial_text = text
-            self.on_event("partial", (ch.speaker, text))
+    def _set_partial(self, ch: _Channel, text, epoch=None):
+        with ch.draft_lock:
+            epoch = ch.draft_epoch if epoch is None else epoch
+            if text != ch.partial_text or (text and epoch != ch.display_epoch):
+                ch.partial_text = text
+                ch.display_epoch = epoch if text else None
+                self.on_event("partial", (ch.kind, ch.speaker, text))
+            elif not text:
+                ch.display_epoch = None
+
+    def _clear_drafts(self):
+        for ch in self._channels:
+            with ch.draft_lock:
+                ch.draft_epoch += 1
+                ch.last_draft_snapshot = None
+                self._set_partial(ch, "")
+                self.draft_states[ch.kind] = "off"
+
+    def _clear_committed_draft(self, ch, utt):
+        with ch.draft_lock:
+            epoch = getattr(utt, "draft_epoch", ch.draft_epoch)
+            # A late final from a previous utterance cannot erase the draft
+            # of the next phrase already being shown.
+            if ch.display_epoch is not None and ch.display_epoch <= epoch:
+                self._set_partial(ch, "")
 
     def _doc_loop(self):
         """Ships text to Google in batches, off the recognition thread.
@@ -458,11 +621,36 @@ class Recorder:
                         self.on_status("audio_dropped", detail)
                         break
 
+    def _queue_utterance(self, ch, utt):
+        # Caller holds the channel's draft lock, so old snapshots become
+        # invalid before the worker sees the finalized batch.
+        utt.draft_epoch = ch.draft_epoch
+        ch.draft_epoch += 1
+        ch.last_draft_snapshot = None
+        if self._abort_evt.is_set():
+            self._note_skipped()
+            return
+        try:
+            self._work_q.put_nowait((ch, utt))
+        except queue.Full:
+            # PCM has already been saved. Do not silently drop it or let a
+            # slow recognizer block device capture / grow memory without bound.
+            self._note_skipped(overflow=True)
+            self._clear_committed_draft(ch, utt)
+            if not self._overflow_reported:
+                self._overflow_reported = True
+                self.on_status("engine_error",
+                               "Очередь распознавания переполнена. Звук сохраняется; "
+                               "пропущенный оперативный текст восстановит чистовой проход.")
+
     def _feed(self, ch: _Channel, samples):
         if ch.audio is not None:
             ch.audio.write(samples)
-        for utt in ch.segmenter.push(samples):
-            self._work_q.put((ch, utt))
+        with ch.draft_lock:
+            if samples.size:
+                ch.feed_revision += 1
+            for utt in ch.segmenter.push(samples):
+                self._queue_utterance(ch, utt)
 
     def _fill_gap(self, ch: _Channel, until=None):
         """Pads the channel with real-time silence while its device delivers nothing.
@@ -484,11 +672,11 @@ class Recorder:
         self._feed(ch, np.zeros(deficit, dtype=np.float32))
 
     def _segment_loop(self, ch: _Channel):
-        while not self._stop_evt.is_set() or not ch.in_queue.empty():
+        while not self._capture_stopped_evt.is_set() or not ch.in_queue.empty():
             try:
                 chunk = ch.in_queue.get(timeout=0.3)
             except queue.Empty:
-                self._fill_gap(ch)
+                self._fill_gap(ch, until=self._stop_at)
                 continue
             if chunk.size and self._pause_evt.is_set():
                 chunk = np.zeros_like(chunk)
@@ -504,8 +692,9 @@ class Recorder:
             self._feed(ch, chunk)
         if self._stop_at is not None:
             self._fill_gap(ch, until=self._stop_at)
-        for utt in ch.segmenter.flush_final():
-            self._work_q.put((ch, utt))
+        with ch.draft_lock:
+            for utt in ch.segmenter.flush_final():
+                self._queue_utterance(ch, utt)
 
     def _transcribe_loop(self, transcriber):
         while True:
@@ -519,7 +708,11 @@ class Recorder:
                 continue
 
             t0 = time.time()
-            self._handle_utterance(transcriber, ch, utt)
+            self._final_active.set()
+            try:
+                self._handle_utterance(transcriber, ch, utt)
+            finally:
+                self._final_active.clear()
             elapsed = time.time() - t0
             self._seconds_per_batch = (
                 elapsed if self._seconds_per_batch is None
@@ -533,14 +726,21 @@ class Recorder:
         backlog = self.pending_batches()
         grown = max_adaptive_target()
         for ch in self._channels:
-            if backlog >= BACKLOG_GROW_AT:
-                ch.segmenter.set_target_seconds(grown)
-            else:
-                ch.segmenter.set_target_seconds(ch.base_target)
+            with ch.draft_lock:
+                if backlog >= BACKLOG_GROW_AT:
+                    ch.segmenter.set_target_seconds(grown)
+                else:
+                    ch.segmenter.set_target_seconds(ch.base_target)
 
     def _handle_utterance(self, transcriber, ch: _Channel, utt):
+        if self._abort_evt.is_set():
+            self._note_skipped()
+            self._clear_committed_draft(ch, utt)
+            return
         try:
-            segments = transcriber.transcribe(utt.samples, context=ch.context or None)
+            selected = channel_transcriber(transcriber, ch.kind)
+            segments = selected.transcribe(utt.samples, context=ch.context or None)
+            self._report_runtime(transcriber)
         except Exception as e:
             # The audio itself is safe on disk, so this is recoverable - but it
             # used to vanish into the console: a batch simply went missing from
@@ -554,9 +754,15 @@ class Recorder:
                     f"Распознавание сбойнуло ({e}).\n\nЗвук продолжает писаться, "
                     f"но часть текста может отсутствовать — её можно получить "
                     f"повторным проходом из «Истории».")
+            self._clear_committed_draft(ch, utt)
+            return
+        if self._abort_evt.is_set():
+            self._note_skipped()
+            self._clear_committed_draft(ch, utt)
             return
         if not segments:
             ch.pending_continuation = False
+            self._clear_committed_draft(ch, utt)
             return
 
         for i, (text, rel_start, rel_end) in enumerate(segments):
@@ -576,7 +782,6 @@ class Recorder:
                 continues_previous=continues,
             )
             ch.context = (ch.context + " " + text).strip()[-CONTEXT_CHARS:]
-            self._set_partial(ch, "")
 
             if self._doc_url:
                 ts = start_wall.strftime("%H:%M:%S")
@@ -584,3 +789,4 @@ class Recorder:
                     self._doc_pending.append(f"[{ts}] {ch.speaker}: {text}\n")
 
         ch.pending_continuation = utt.truncated
+        self._clear_committed_draft(ch, utt)

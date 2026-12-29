@@ -27,6 +27,7 @@ from pathlib import Path
 
 
 from . import glossary, paragraphs, settings, wav_io
+from .transcriber import build_transcriber, engine_threads, engine_map, channel_transcriber
 from .segmenter import UtteranceSegmenter
 
 SAMPLE_RATE = 16000
@@ -74,7 +75,11 @@ def stem_of(local_path) -> Path:
 
 class FinalPassJob:
     def __init__(self, stem, title, epoch: datetime, on_progress=None, cancel=None,
-                 num_speakers=None):
+                 num_speakers=None, engine_id=None):
+        # Snapshot the selected engine before asynchronous work starts.
+        self.engine_id = settings.resolve_asr_engine(engine_id)
+        self.threads = engine_threads(self.engine_id)
+        self.engine_map = engine_map(self.engine_id)
         self.stem = Path(stem)
         self.title = title
         self.epoch = epoch
@@ -97,6 +102,8 @@ class FinalPassJob:
     def channels_present(self):
         out = []
         host = settings.host_name()
+        if host == "Собеседники":
+            host += " (микрофон)"
         for suffix, kind in CHANNELS:
             path = wav_io.find_channel_audio(self.stem, suffix)
             if path is not None:
@@ -112,30 +119,34 @@ class FinalPassJob:
                 "Звук пишется начиная с версии, где появились файлы _я.wav "
                 "и _собеседники.wav.")
 
-        from .gigaam_backend import GigaAmTranscriber
+        self._check_cancel()
         self._progress("model", 0, 1, "загрузка модели")
-        transcriber = GigaAmTranscriber()
-        gloss = glossary.load()
+        transcriber = build_transcriber(engine_id=self.engine_id, threads=self.threads)
+        try:
+            gloss = glossary.load()
 
-        turns: list[Turn] = []
-        total_seconds = sum(wav_io.duration_seconds(p) for p, _, _ in available)
-        done_seconds = 0.0
+            turns: list[Turn] = []
+            total_seconds = sum(wav_io.duration_seconds(p) for p, _, _ in available)
+            done_seconds = 0.0
 
-        for path, speaker, source in available:
+            for path, speaker, source in available:
+                self._check_cancel()
+                audio = wav_io.load_mono16k(path)
+                words = self._recognise(channel_transcriber(transcriber, source), audio, speaker,
+                                        done_seconds, total_seconds)
+                labels = None
+                if diarize and source == "loopback":
+                    labels = self._diarize(audio, words)
+                turns.extend(self._to_turns(words, speaker, labels, gloss, source))
+                done_seconds += len(audio) / SAMPLE_RATE
+
             self._check_cancel()
-            audio = wav_io.load_mono16k(path)
-            words = self._recognise(transcriber, audio, speaker,
-                                    done_seconds, total_seconds)
-            labels = None
-            if diarize and source == "loopback":
-                labels = self._diarize(audio, words)
-            turns.extend(self._to_turns(words, speaker, labels, gloss, source))
-            done_seconds += len(audio) / SAMPLE_RATE
-
-        turns.sort(key=lambda t: t.start)
-        self._progress("write", 1, 1, "сохранение")
-        self.save(turns)
-        return turns
+            turns.sort(key=lambda t: t.start)
+            self._progress("write", 1, 1, "сохранение")
+            self.save(turns)
+            return turns
+        finally:
+            transcriber.close()
 
     def _recognise(self, transcriber, audio, speaker, done_before, total_seconds):
         """Whole channel -> [(word, abs_start, abs_end)]."""
@@ -233,6 +244,8 @@ class FinalPassJob:
         json_path.write_text(json.dumps(
             {"title": self.title,
              "epoch": self.epoch.isoformat(sep=" ", timespec="seconds"),
+             "asr_engine": self.engine_id,
+             "asr_engine_map": self.engine_map,
              "turns": [asdict(t) for t in turns]},
             ensure_ascii=False, indent=1), encoding="utf-8")
         if self.speaker_names:
@@ -304,15 +317,17 @@ def save_speaker_names(stem: Path, names: dict):
 
 
 def rerun_for_session(entry: dict, on_progress=None, cancel=None, diarize=True,
-                      num_speakers=None):
+                      num_speakers=None, engine_id=None):
     stem = stem_of(entry["local_path"])
     try:
         epoch = datetime.fromisoformat(entry["started_at"])
     except Exception:
         epoch = datetime.now()
+    if engine_id is None and entry.get("asr_engine") in settings.ASR_ENGINES:
+        engine_id = entry["asr_engine"]
     job = FinalPassJob(stem, entry.get("title") or stem.name, epoch,
                        on_progress=on_progress, cancel=cancel,
-                       num_speakers=num_speakers)
+                       num_speakers=num_speakers, engine_id=engine_id)
     turns = job.run(diarize=diarize)
     return job, turns
 

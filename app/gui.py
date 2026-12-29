@@ -26,7 +26,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QApplication, QComboBox,
                                QDialog, QFrame, QGridLayout, QHBoxLayout,
                                QHeaderView, QLabel, QLineEdit, QListWidget,
                                QListWidgetItem, QMainWindow, QMenu,
-                               QFileDialog, QMessageBox, QProgressBar, QPushButton,
+                               QFileDialog, QMessageBox, QPlainTextEdit, QProgressBar, QPushButton,
                                QScrollArea, QSizePolicy, QStackedWidget,
                                QTableWidget, QTableWidgetItem, QTextEdit,
                                QVBoxLayout, QWidget)
@@ -36,8 +36,8 @@ from . import (history, google_docs, summarizer, glossary, settings,
                gigaam_backend)
 from .audio_capture import list_input_sources, measure_level
 from .recorder import Recorder
-from .transcriber import (ENGINE_LABEL, DEFAULT_RESPONSIVENESS, RESPONSIVENESS_LABELS,
-                          engine_available, engine_threads)
+from .transcriber import (ENGINE_OPTIONS, DEFAULT_RESPONSIVENESS,
+                          engine_available, engine_label, engine_threads)
 from .ui import theme
 from .ui.helpers import label, set_state
 from .gui_profiles import ProfilesMixin, ProtocolMixin
@@ -51,6 +51,13 @@ from .ui.widgets import (PauseButton, ProfileSwitch, CHOSEN_ROLE, SUBTEXT_ROLE, 
                          make_rule)
 
 HINT_PARTIAL = "можно печатать прямо здесь — правки сохранятся"
+
+
+def _mic_speaker_name():
+    # Keep the display/highlighter consistent with Recorder's unambiguous
+    # speaker label if a profile happens to be called "Собеседники".
+    host = settings.host_name()
+    return host + " (микрофон)" if host == "Собеседники" else host
 
 
 def _device_key(device):
@@ -101,7 +108,7 @@ _label = label
 class App(ProfilesMixin, ProtocolMixin, QMainWindow):
     def __init__(self):
         super().__init__()
-        self.setWindowTitle("Протокол собрания")
+        self.setWindowTitle("Автопротокол 4.0 · GigaAM Hybrid")
         self.setMinimumSize(1080, 660)
         self._set_icon()
 
@@ -113,8 +120,9 @@ class App(ProfilesMixin, ProtocolMixin, QMainWindow):
         self.loopback_devices = []
         self._has_para_mark = False
         self._para_start = 0
-        self._has_partial = False
-        self._partial_start = 0
+        # A draft belongs to an audio channel, not a mutable display name.
+        self._draft_texts = {"mic": "", "loopback": ""}
+        self._record_event_token = None
         self._draining = False
         self._user_edited = False
         self._last_render = ""
@@ -124,6 +132,9 @@ class App(ProfilesMixin, ProtocolMixin, QMainWindow):
         self.mic_choice: int | None = None
         self.loop_choice: int | None = None
         self._final_cancel = None
+        self._asr_tuning = False
+        self._model_downloading = False
+        self._asr_runtime_note = ""
         self._started_at = None
         self._paused_since = None
         self._paused_total = 0.0
@@ -258,7 +269,7 @@ class App(ProfilesMixin, ProtocolMixin, QMainWindow):
         change = QPushButton("Источники")
         change.setObjectName("Quiet")
         change.setCursor(Qt.CursorShape.PointingHandCursor)
-        change.clicked.connect(lambda: self._go(3))
+        change.clicked.connect(self._go_sources_settings)
         head.addWidget(change)
         lay.addLayout(head)
 
@@ -270,20 +281,25 @@ class App(ProfilesMixin, ProtocolMixin, QMainWindow):
         self.pause_btn.clicked.connect(self._toggle_pause)
         self.timer_label = _label("00:00", "Timer")
         self.timer_label.setMinimumWidth(110)
-        self.status_label = _label("Не запущено", "Status")
+        self.status_label = _label("Не запущено", "Status", wrap=True)
         ctrl.addWidget(self.rec)
         ctrl.addWidget(self.pause_btn)
         ctrl.addSpacing(12)
         ctrl.addWidget(self.timer_label)
         ctrl.addSpacing(8)
         ctrl.addWidget(self.status_label, 1)
+        self.asr_badge = QPushButton("")
+        self.asr_badge.setObjectName("Quiet")
+        self.asr_badge.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.asr_badge.clicked.connect(self._go_asr_settings)
+        ctrl.addWidget(self.asr_badge)
         lay.addLayout(ctrl)
 
         # A channel that hears nothing now says so while the meeting is
         # still running, instead of being discovered afterwards as an hour of
         # silence in the file.
         self.diagram = LineDiagram()
-        self.diagram.set_name("mic", settings.host_name())
+        self.diagram.set_name("mic", _mic_speaker_name())
         lay.addWidget(self.diagram)
 
         self.warn_banner = Banner()
@@ -292,14 +308,11 @@ class App(ProfilesMixin, ProtocolMixin, QMainWindow):
         lay.addWidget(self.proto_banner)
 
         head2 = QHBoxLayout()
-        head2.addWidget(_label("Протокол", "H3"))
+        head2.addWidget(_label("Готовый текст", "H3"))
         head2.addSpacing(12)
         self.edit_hint = _label(HINT_PARTIAL, "Dim")
         head2.addWidget(self.edit_hint)
         head2.addSpacing(16)
-        # Says whether the grey draft is running and, when it is not, why.
-        self.draft_label = _label("", "Dim")
-        head2.addWidget(self.draft_label)
         head2.addStretch(1)
         self.path_label = _label("", "Dim")
         head2.addWidget(self.path_label)
@@ -312,37 +325,114 @@ class App(ProfilesMixin, ProtocolMixin, QMainWindow):
         self.live_text.setAcceptRichText(False)
         self.live_text.setUndoRedoEnabled(False)
         self.live_text.setPlaceholderText(
-            "Здесь пойдёт текст встречи.\n\n"
-            "Нажмите «Начать запись»: слова появляются серым курсивом через "
-            "секунду-другую и закрепляются, когда фраза закончена. "
-            "Править можно прямо здесь.")
+            "Здесь появятся готовые реплики встречи с временем и подписью источника.\n\n"
+            "Черновики видны ниже, отдельно для микрофона и собеседников. "
+            "Они не попадают в сохраняемый текст. Править готовый текст можно здесь.")
         self.live_text.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self.live_text.customContextMenuRequested.connect(self._text_menu)
         self.live_text.installEventFilter(self)
         self.live_text.document().setDefaultFont(theme.text_font(12))
         self._highlighter = TranscriptHighlighter(self.live_text.document(),
-                                                  settings.host_name)
-        # The grey draft sits in its own strip under the text, still inside
-        # the same sheet. It is not part of the document, so a person can
-        # type, select and correct anywhere while it keeps running.
+                                                  _mic_speaker_name)
+        # Two independent preview lanes below a single editable final text.
+        # Neither lane is part of the transcript or its save/copy operations.
         sheet = QFrame()
         sheet.setObjectName("Sheet")
         sl = QVBoxLayout(sheet)
         sl.setContentsMargins(0, 0, 0, 0)
         sl.setSpacing(0)
         sl.addWidget(self.live_text, 1)
-        self.draft_strip = QLabel("")
-        self.draft_strip.setObjectName("Draft")
-        self.draft_strip.setWordWrap(True)
-        self.draft_strip.setTextInteractionFlags(Qt.TextInteractionFlag.NoTextInteraction)
-        self.draft_strip.hide()
-        sl.addWidget(self.draft_strip)
+        sl.addWidget(self._build_draft_panel())
         lay.addWidget(sheet, 1)
         return page
+
+    def _build_draft_panel(self):
+        panel = QFrame()
+        panel.setObjectName("LiveDraftPanel")
+        panel.setStyleSheet(
+            f"QFrame#LiveDraftPanel {{ background: {INK1}; border-top: 1px solid {RULE}; }}")
+        lay = QVBoxLayout(panel)
+        lay.setContentsMargins(10, 8, 10, 10)
+        lay.setSpacing(6)
+        heading = QHBoxLayout()
+        heading.setSpacing(10)
+        heading.addWidget(_label("Живой черновик", "H3"))
+        heading.addWidget(_label("не сохраняется", "Dim"))
+        heading.addStretch(1)
+        self.draft_label = _label("", "Dim", wrap=True)
+        heading.addWidget(self.draft_label)
+        lay.addLayout(heading)
+        lanes = QHBoxLayout()
+        lanes.setSpacing(10)
+        self.draft_titles, self.draft_statuses, self.draft_edits = {}, {}, {}
+        for kind, title, ink in (
+            ("mic", "Мой микрофон", SCARLET),
+            ("loopback", "Собеседники", COBALT),
+        ):
+            lane = QFrame()
+            lane.setObjectName("LiveDraftLane")
+            lane.setStyleSheet(
+                f"QFrame#LiveDraftLane {{ background: {INK2}; border: 1px solid {RULE}; "
+                f"border-left: 3px solid {ink}; border-radius: 7px; }}")
+            rowlay = QVBoxLayout(lane)
+            rowlay.setContentsMargins(10, 6, 8, 7)
+            rowlay.setSpacing(5)
+            row = QHBoxLayout()
+            row.setSpacing(5)
+            name = _label(title)
+            name.setStyleSheet(f"QLabel {{ color: {ink}; font-weight: 600; }}")
+            name.setAccessibleName(title)
+            status = _label("Ожидает записи", "Dim")
+            row.addWidget(name)
+            row.addStretch(1)
+            row.addWidget(status)
+            rowlay.addLayout(row)
+            draft = QPlainTextEdit()
+            draft.setObjectName("MicDraft" if kind == "mic" else "LoopbackDraft")
+            draft.setAccessibleName(title + ": предварительный текст, не сохраняется")
+            draft.setReadOnly(True)
+            draft.setUndoRedoEnabled(False)
+            draft.setTabChangesFocus(True)
+            draft.setPlaceholderText("Текст речи появится здесь")
+            draft.setStyleSheet(
+                f"QPlainTextEdit {{ background: {INK0}; color: {MUTED}; "
+                f"border: 1px solid {RULE}; border-radius: 5px; padding: 3px; }}")
+            f = theme.text_font(11)
+            f.setItalic(True)
+            draft.setFont(f)
+            draft.setFixedHeight(64)
+            rowlay.addWidget(draft)
+            self.draft_titles[kind] = name
+            self.draft_statuses[kind] = status
+            self.draft_edits[kind] = draft
+            lanes.addWidget(lane, 1)
+        lay.addLayout(lanes)
+        return panel
 
     def _go(self, index):
         self.rail.set_current(index)
         self.pages.setCurrentIndex(index)
+
+    def _apply_profile(self):
+        super()._apply_profile()
+        self.diagram.set_name("mic", _mic_speaker_name())
+
+    def _go_sources_settings(self):
+        self._go(3)
+        self.settings_scroll.verticalScrollBar().setValue(0)
+
+    def _go_asr_settings(self):
+        self._go(3)
+        # The scroll area's children receive geometry after the first page
+        # activation. Defer the precise section scroll to that event turn.
+        QTimer.singleShot(0, self._focus_asr_settings)
+
+    def _focus_asr_settings(self):
+        if self.pages.currentIndex() != 3:
+            return
+        y = self.asr_engine_box.mapTo(self.settings_scroll.widget(), QPoint()).y()
+        self.settings_scroll.verticalScrollBar().setValue(max(0, y - 76))
+        self.asr_engine_box.setFocus()
 
     def _text_menu(self, pos: QPoint):
         menu = QMenu(self)
@@ -372,6 +462,7 @@ class App(ProfilesMixin, ProtocolMixin, QMainWindow):
         outer = QVBoxLayout(page)
         outer.setContentsMargins(0, 0, 0, 0)
         scroll = QScrollArea()
+        self.settings_scroll = scroll
         scroll.setObjectName("Plain")
         scroll.setWidgetResizable(True)
         scroll.setFrameShape(QFrame.Shape.NoFrame)
@@ -458,27 +549,65 @@ class App(ProfilesMixin, ProtocolMixin, QMainWindow):
         lay.addLayout(row)
 
         # --- recognition ---
-        # One engine, one profile: nothing for a friend to get wrong on a
-        # first run. GigaAM runs on the CPU, so no graphics card is required.
+        # The model belongs to the whole ASR session, not the current
+        # profile. Store the engine ID, never a translated display string.
         self._section(lay, "Распознавание")
-        lay.addWidget(_label(ENGINE_LABEL, "Muted"))
+        model_row = QHBoxLayout()
+        model_row.setSpacing(12)
+        model_row.addWidget(_label("Модель", "Muted"))
+        self.asr_engine_box = Combo()
+        self.asr_engine_box.setObjectName("AsrEngine")
+        self.asr_engine_box.setAccessibleName("Модель распознавания речи")
+        self.asr_engine_box.setPlaceholderText("Выберите модель")
+        for engine_id, name in ENGINE_OPTIONS:
+            self.asr_engine_box.addItem(name, engine_id)
+        self.asr_engine_box.setCurrentIndex(
+            self.asr_engine_box.findData(self._selected_asr_engine()))
+        self.asr_engine_box.currentIndexChanged.connect(self._change_asr_engine)
+        model_row.addWidget(self.asr_engine_box, 1)
+        self.asr_download_btn = QPushButton("Скачать модель")
+        self.asr_download_btn.clicked.connect(self._check_models)
+        model_row.addWidget(self.asr_download_btn)
+        lay.addLayout(model_row)
+        self.asr_model_status = _label("", "Muted", wrap=True)
+        self.asr_model_status.setAccessibleName("Доступность выбранной модели")
+        lay.addWidget(self.asr_model_status)
+        self.asr_runtime_status = _label("", "Dim", wrap=True)
+        self.asr_runtime_status.hide()
+        lay.addWidget(self.asr_runtime_status)
+        self.asr_hint = _label("", "Hint", wrap=True)
+        lay.addWidget(self.asr_hint)
+        lay.addWidget(_label(
+            "Выбранная версия сохраняется и применяется к следующим записям "
+            "и чистовым проходам. Во время записи, дообработки, чистового прохода "
+            "или подбора потоков менять модель нельзя. Распознавание локальное.",
+            "Hint", wrap=True))
 
         row = QHBoxLayout()
         row.setSpacing(10)
         row.addWidget(_label("Отклик", "Muted"))
-        self._resp_labels = dict(RESPONSIVENESS_LABELS)
+        # These are target segment sizes, not guaranteed display latency.
+        self._resp_labels = {
+            "fast": "быстрый — короткие фрагменты (до 4 сек)",
+            "balanced": "баланс — фрагменты до 7 сек (рекомендуется)",
+            "quality": "качество — фрагменты до 15 сек, больше контекста",
+        }
         self._resp_keys = {v: k for k, v in self._resp_labels.items()}
         saved = settings.load().get("responsiveness", DEFAULT_RESPONSIVENESS)
         if saved not in self._resp_labels:
             saved = DEFAULT_RESPONSIVENESS
         self.resp_box = Combo()
-        self.resp_box.addItems([v for _, v in RESPONSIVENESS_LABELS])
+        self.resp_box.addItems(list(self._resp_labels.values()))
         self.resp_box.setCurrentText(self._resp_labels[saved])
         self.resp_box.setMinimumWidth(380)
         self.resp_box.currentIndexChanged.connect(self._save_responsiveness)
         row.addWidget(self.resp_box)
         row.addStretch(1)
         lay.addLayout(row)
+        lay.addWidget(_label(
+            "Размеры фрагментов — ориентиры нарезки; при очереди они могут "
+            "увеличиваться. Задержка появления текста зависит от модели и нагрузки.",
+            "Hint", wrap=True))
 
         row = QHBoxLayout()
         row.setSpacing(12)
@@ -486,14 +615,13 @@ class App(ProfilesMixin, ProtocolMixin, QMainWindow):
         self.live_toggle.setChecked(settings.live_words())
         self.live_toggle.toggled.connect(settings.set_live_words)
         row.addWidget(self.live_toggle)
-        row.addWidget(_label("Показывать слова сразу, не дожидаясь конца фразы"), 1)
+        row.addWidget(_label("Показывать живой черновик двух каналов", wrap=True), 1)
         lay.addLayout(row)
         lay.addWidget(_label(
-            "Серым курсивом показывается черновик того, что говорится прямо сейчас — "
-            "он появляется примерно через секунду и может меняться по мере "
-            "договаривания фразы. Законченная фраза заменяет его обычным текстом. "
-            "Черновик нигде не сохраняется; если распознавание начнёт отставать, он "
-            "сам отключится до тех пор, пока очередь не разойдётся.",
+            "Под готовым текстом отображаются два независимых живых черновика: "
+            "ваш микрофон и системный звук собеседников. Черновики могут меняться, "
+            "не сохраняются и не добавляются к готовому тексту. При отставании "
+            "приоритет получает завершённая реплика; статус каналов это покажет.",
             "Hint", wrap=True))
 
         row = QHBoxLayout()
@@ -507,11 +635,10 @@ class App(ProfilesMixin, ProtocolMixin, QMainWindow):
         lay.addLayout(row)
         self._update_threads_label()
         lay.addWidget(_label(
-            "Видеокарта не нужна. Больше потоков не значит быстрее: модель маленькая, "
-            "и после некоторого числа потоков процессор тратит больше времени на их "
-            "согласование, чем выигрывает. Кнопка замеряет и ставит лучшее значение "
-            "именно для вашего железа (около минуты). Модель (310 МБ) скачивается "
-            "один раз при первом запуске.", "Hint", wrap=True))
+            "Больше потоков не всегда значит быстрее. Кнопка замеряет выбранную "
+            "отдельную модель; результат сохраняется для её версии. Для гибрида "
+            "автоматический подбор пары пока недоступен. Файлы моделей "
+            "скачиваются один раз.", "Hint", wrap=True))
 
         # --- google docs ---
         self._section(lay, "Google Docs")
@@ -668,33 +795,166 @@ class App(ProfilesMixin, ProtocolMixin, QMainWindow):
                             if chosen is not None and chosen < len(devices) else "")
 
     # ---------------------------------------------------------- engine / models
+    def _selected_asr_engine(self):
+        try:
+            return settings.asr_engine()
+        except ValueError:
+            # A hand-edited invalid setting must not select a different engine
+            # invisibly. The user can recover by selecting a valid model.
+            return None
+
+    def _asr_short_label(self, engine_id):
+        if not engine_id:
+            return "не выбрана"
+        return {"gigaam-v3-e2e": "GigaAM v3",
+                "gigaam-v4-e2e": "GigaAM v4",
+                "hybrid": "Гибрид v3/v4"}.get(engine_id, engine_label(engine_id))
+
+    def _asr_busy_reason(self):
+        if self.rec.mode() != "idle":
+            return "Идёт запись или завершение записи."
+        if self._final_cancel is not None:
+            return "Выполняется чистовой проход."
+        if self._asr_tuning:
+            return "Идёт подбор потоков."
+        if self._model_downloading:
+            return "Идёт загрузка моделей."
+        return ""
+
+    def _sync_asr_controls(self):
+        busy = self._asr_busy_reason()
+        selected = self._selected_asr_engine()
+        self.asr_engine_box.setEnabled(not busy)
+        self.asr_engine_box.setToolTip(busy or "Модель для следующих записей и чистовых проходов")
+        self.asr_download_btn.setEnabled(bool(selected) and not busy)
+        self.resp_box.setEnabled(not busy)
+        self.live_toggle.setEnabled(not busy)
+        self.tune_btn.setEnabled(bool(selected) and selected != "hybrid" and not busy)
+        self.tune_btn.setToolTip(
+            "Для замера выберите отдельно v3 или v4; подбор пары моделей пока недоступен."
+            if selected == "hybrid" else busy or "Подобрать число потоков для выбранной модели")
+        self._update_draft_label()
+        if self.rec.mode() == "idle":
+            self.rec.setEnabled(not busy)
+        if hasattr(self, "final_btn"):
+            self.final_btn.setEnabled(self._selected_entry() is not None and not busy)
+
+    def _change_asr_engine(self, _index):
+        selected = self._selected_asr_engine()
+        wanted = self.asr_engine_box.currentData()
+        if wanted == selected:
+            return
+        if self._asr_busy_reason() or not wanted:
+            old = self.asr_engine_box.blockSignals(True)
+            self.asr_engine_box.setCurrentIndex(self.asr_engine_box.findData(selected))
+            self.asr_engine_box.blockSignals(old)
+            return
+        try:
+            settings.set_asr_engine(wanted)
+        except Exception as exc:
+            old = self.asr_engine_box.blockSignals(True)
+            self.asr_engine_box.setCurrentIndex(self.asr_engine_box.findData(selected))
+            self.asr_engine_box.blockSignals(old)
+            self._error("Не удалось сохранить выбор модели", str(exc))
+            return
+        self._asr_runtime_note = ""
+        self.asr_runtime_status.hide()
+        self._update_engine_footer()
+        self._update_threads_label()
+        ready = engine_available(wanted)
+        _set_state(self.status_label, "dim" if ready else "warn",
+                   f"Выбрана {self._asr_short_label(wanted)}" if ready
+                   else "У выбранной модели нет необходимых файлов")
+
     def _update_engine_footer(self):
-        if engine_available():
-            self.rail.set_footer("Модель GigaAM готова, работает без интернета", "ok")
+        selected = self._selected_asr_engine()
+        short = self._asr_short_label(selected)
+        available = bool(selected and engine_available(selected))
+        self.asr_badge.setText(f"ASR: {short}")
+        self.asr_badge.setAccessibleName(f"ASR: {short} — настройки распознавания")
+        self.asr_badge.setToolTip(
+            "Выбранная модель распознавания: " + (engine_label(selected) if selected else short)
+            + ("; необходимые файлы найдены." if available else "; модель недоступна.")
+            + (" " + self._asr_runtime_note if self._asr_runtime_note else "")
+            + " Нажмите для перехода к настройкам распознавания.")
+        if available:
+            self.rail.set_footer(f"{short}: локально", "ok")
+            _set_state(self.asr_model_status, "ok", "Файлы модели найдены. Готовность движка проверяется при запуске.")
+            self.asr_download_btn.setText("Проверить модель")
+        elif selected:
+            self.rail.set_footer(f"{short}: недоступна", "warn")
+            _set_state(self.asr_model_status, "warn",
+                       "Модель недоступна. Скачайте необходимые файлы либо выберите другую модель. "
+                       "Автоматического перехода на другую версию нет.")
+            self.asr_download_btn.setText("Скачать модель")
         else:
-            self.rail.set_footer("Модель распознавания не скачана", "warn")
+            self.rail.set_footer("Модель не выбрана", "warn")
+            _set_state(self.asr_model_status, "warn", "Выберите корректную модель распознавания.")
+            self.asr_download_btn.setText("Скачать модель")
+
+        if selected == "hybrid":
+            self.asr_hint.setText(
+                "Гибрид: быстрый черновик GigaAM v3 на обоих каналах. Готовый текст: "
+                "микрофон — GigaAM v4, собеседники — GigaAM v3. Дорожки не смешиваются. "
+                "Режим обработки фрагментов, не нативный стриминг. Для быстрого "
+                "отклика выберите короткие фрагменты; фактическая задержка зависит от нагрузки.")
+        elif selected == "gigaam-v4-e2e":
+            self.asr_hint.setText(
+                "GigaAM v4 RNN-T — экспериментальная версия. Использует текущий "
+                "механизм обработки фрагментов, а не потоковый режим модели. "
+                "Проверьте скорость и качество на своём компьютере.")
+        elif selected == "gigaam-v3-e2e":
+            self.asr_hint.setText(
+                "GigaAM v3 RNN-T — прежний проверенный вариант обработки фрагментов "
+                "во время записи. Можно вернуться к нему в любой момент вне записи.")
+        else:
+            self.asr_hint.setText("")
+        self._sync_asr_controls()
 
     def _check_models(self):
-        """First run downloads the recogniser. In a packaged build nothing else
-        can do it - there is no batch file next to the program any more."""
-        need = model_download.missing(model_download.speech_downloads())
+        """Check/download only the explicitly selected recogniser."""
+        if self._asr_busy_reason():
+            return
+        selected = self._selected_asr_engine()
+        if not selected:
+            self._update_engine_footer()
+            _set_state(self.status_label, "bad", "Выберите модель распознавания")
+            self._go(3)
+            return
+        if engine_available(selected):
+            self._update_engine_footer()
+            return
+        short = self._asr_short_label(selected)
+        need = model_download.missing(model_download.gigaam_downloads(selected))
         if not need:
-            if not engine_available():
-                _set_state(self.status_label, "bad", "Модель недоступна")
-                self._error("Модель недоступна", "Файлы найдены, но движок не готов. Проверьте установку GigaAM и доступ к папке моделей.")
+            self._update_engine_footer()
+            _set_state(self.status_label, "bad", f"{short} недоступна")
+            self._error(f"{short} недоступна", "Файлы найдены, но движок не готов. Проверьте установку и доступ к папке моделей.")
             return
         go = self._ask(
-            "Первый запуск",
-            f"Нужно скачать модель распознавания речи "
+            f"Загрузка {short}",
+            f"Нужно скачать файлы {short} "
             f"({model_download.total_mb(need):.0f} МБ). Это делается один раз.\n\n"
             f"Скачать сейчас?", "Скачать", "Позже")
         if not go:
+            self._update_engine_footer()
             _set_state(self.status_label, "bad", "Модель не скачана — запись невозможна")
             return
-        self._download_models(need, "Загрузка модели распознавания",
-                              on_done=lambda ok: self._update_engine_footer())
+
+        def done(ok):
+            self._update_engine_footer()
+            ready = ok and engine_available(selected)
+            _set_state(self.status_label, "ok" if ready else "warn",
+                       f"Файлы {short} загружены" if ready else f"{short} недоступна")
+
+        self._download_models(need, f"Загрузка {short}", on_done=done)
 
     def _download_models(self, downloads, title, on_done=None):
+        if self._asr_busy_reason():
+            self._info("Подождите", self._asr_busy_reason())
+            return
+        self._model_downloading = True
+        self._sync_asr_controls()
         win = TintedDialog(self)
         win.setWindowTitle(title)
         win.setModal(True)
@@ -726,9 +986,9 @@ class App(ProfilesMixin, ProtocolMixin, QMainWindow):
 
         def finish(error, ok):
             win.done(0)
-            if ok:
-                _set_state(self.status_label, "ok", "Модель загружена — можно записывать")
-            elif error and error != "прервано":
+            self._model_downloading = False
+            self._sync_asr_controls()
+            if error and error != "прервано":
                 self._error("Не удалось скачать", error)
             if on_done:
                 on_done(ok)
@@ -751,8 +1011,16 @@ class App(ProfilesMixin, ProtocolMixin, QMainWindow):
     # ------------------------------------------------------------ threads
     def _update_threads_label(self):
         total = os.cpu_count() or "?"
-        chosen = engine_threads()
-        how = "замерено" if settings.cpu_threads() else "по умолчанию"
+        selected = self._selected_asr_engine()
+        if not selected:
+            _set_state(self.threads_label, "warn", "Сначала выберите модель")
+            return
+        chosen = engine_threads(selected)
+        how = "замерено" if settings.cpu_threads(selected) else "по умолчанию"
+        if selected == "hybrid":
+            _set_state(self.threads_label, "dim",
+                       f"Бюджет гибрида: {chosen} из {total} потоков суммарно")
+            return
         _set_state(self.threads_label, "dim",
                    f"Потоков процессора: {chosen} из {total} ({how})")
 
@@ -760,7 +1028,15 @@ class App(ProfilesMixin, ProtocolMixin, QMainWindow):
         """Measures instead of guessing. The answer is routinely lower than the
         number of threads the machine has, which nobody believes until they see
         the table."""
-        if not engine_available():
+        if self._asr_busy_reason():
+            return
+        selected = self._selected_asr_engine()
+        if selected == "hybrid":
+            self._info("Подбор потоков",
+                       "Для сравнения выберите отдельно GigaAM v3 или v4. "
+                       "Автоподбор для гибрида пока недоступен.")
+            return
+        if not selected or not engine_available(selected):
             self._info(
                 "Нужна модель",
                 "Подбор замеряет скорость распознавания, поэтому сначала "
@@ -770,7 +1046,8 @@ class App(ProfilesMixin, ProtocolMixin, QMainWindow):
         if sample is None:
             return
 
-        self.tune_btn.setEnabled(False)
+        self._asr_tuning = True
+        self._sync_asr_controls()
         _set_state(self.threads_label, "dim", "Замеряю…")
         cancel = threading.Event()
 
@@ -780,13 +1057,17 @@ class App(ProfilesMixin, ProtocolMixin, QMainWindow):
             self._post(lambda: self.threads_label.setText(label))
 
         def done_tuning(best, table, error):
-            self.tune_btn.setEnabled(True)
+            self._asr_tuning = False
+            self._sync_asr_controls()
+            if not error:
+                try:
+                    settings.set_cpu_threads(best, selected)
+                except Exception as exc:
+                    error = str(exc)
+            self._update_threads_label()
             if error:
-                self._update_threads_label()
                 self._error("Подбор не удался", error)
                 return
-            settings.set_cpu_threads(best)
-            self._update_threads_label()
             lines = "\n".join(
                 f"   {n:>2} потоков — {x:5.1f}× реального времени"
                 + ("   ← выбрано" if n == best else "")
@@ -807,7 +1088,7 @@ class App(ProfilesMixin, ProtocolMixin, QMainWindow):
         def work():
             try:
                 best, table = gigaam_backend.benchmark_threads(
-                    sample, on_progress=progress, cancel=cancel)
+                    sample, on_progress=progress, cancel=cancel, engine_id=selected)
             except Exception as e:
                 traceback.print_exc()
                 msg = str(e)
@@ -991,7 +1272,7 @@ class App(ProfilesMixin, ProtocolMixin, QMainWindow):
             _set_state(self.edit_hint, "ok",
                        "правки внесены — новый текст дописывается в конец")
 
-    def _on_transcript_event(self, kind, payload):
+    def _on_transcript_event(self, kind, payload, token=None):
         """"new" appends, "update" rewrites the growing last paragraph,
         "rebuild" redraws everything (a line landed out of chronological order).
 
@@ -1003,21 +1284,30 @@ class App(ProfilesMixin, ProtocolMixin, QMainWindow):
             next recognised chunk.
         """
         if kind == "partial":
-            self._post(lambda: self._show_partial(*payload))
+            self._post(lambda: self._show_partial(*payload)
+                       if token is None or token is self._record_event_token else None)
             return
 
         def do():
+            if token is not None and token is not self._record_event_token:
+                return
             at_bottom = self._at_bottom()
-            # A finished line replaces the draft of the phrase it came from.
-            self._clear_partial()
-
+            # Final writer events carry chronological text, not channel IDs.
+            # Only a per-channel partial event is allowed to clear a draft;
+            # an interlocutor's completed line must not erase the mic lane.
             if self._user_edited:
                 self._append_only(kind, payload)
             elif kind == "rebuild":
                 self.live_text.clear()
                 if payload:
-                    self._insert_end("\n".join(payload) + "\n")
-                self._has_para_mark = False
+                    # Preserve the last paragraph marker so a subsequent update
+                    # replaces that line instead of appending the same words.
+                    self._insert_end("\n".join(payload[:-1]) + "\n" if len(payload) > 1 else "")
+                    self._para_start = self._doc_end()
+                    self._insert_end(payload[-1] + "\n")
+                    self._has_para_mark = True
+                else:
+                    self._has_para_mark = False
                 self._last_render = payload[-1] if payload else ""
             else:
                 if kind == "update" and self._has_para_mark:
@@ -1045,23 +1335,41 @@ class App(ProfilesMixin, ProtocolMixin, QMainWindow):
         cur.setPosition(end, QTextCursor.MoveMode.KeepAnchor)
         cur.removeSelectedText()
 
-    def _clear_partial(self):
-        self.draft_strip.setText("")
-        self.draft_strip.hide()
-
-    def _show_partial(self, speaker, text):
-        """Greyed-out draft of what is being said right now.
-
-        Not part of the transcript: it is replaced on every update, removed as
-        soon as the finished line arrives, and never saved. It lives outside
-        the editable text, so typing does not stop it.
-        """
-        if not text:
-            self._clear_partial()
+    def _clear_partial(self, kind=None):
+        """Clear a channel, or all channels only on session lifecycle change."""
+        if kind is not None and kind not in self.draft_edits:
             return
-        shown = text if len(text) <= 320 else "…" + text[-320:]
-        self.draft_strip.setText(f"{speaker}: {shown}")
-        self.draft_strip.show()
+        kinds = (kind,) if kind is not None else self.draft_edits
+        for lane in kinds:
+            if self._draft_texts[lane]:
+                self._draft_texts[lane] = ""
+                self.draft_edits[lane].clear()
+
+    def _show_partial(self, channel, speaker, text=None):
+        """Separate the preview by stable channel ID, never by display name.
+
+        Accept the old pair (speaker, text) for compatibility with the earlier
+        recorder. The new recorder always emits (channel, speaker, text).
+        """
+        if text is None:
+            text = speaker
+            speaker = channel
+            channel = "loopback" if speaker == "Собеседники" else "mic"
+        if channel not in self.draft_edits:
+            return
+        if not text:
+            self._clear_partial(channel)
+        elif self.rec.mode() == "recording" and not self._is_paused():
+            shown = str(text)
+            if len(shown) > 640:
+                shown = "…" + shown[-640:]
+            if shown != self._draft_texts[channel]:
+                self._draft_texts[channel] = shown
+                draft = self.draft_edits[channel]
+                draft.setPlainText(shown)
+                draft.moveCursor(QTextCursor.MoveOperation.End)
+                draft.ensureCursorVisible()
+        self._update_draft_label()
 
     def _append_only(self, kind, payload):
         """Edit-safe path: only ever add text at the very end, never rewrite.
@@ -1098,13 +1406,20 @@ class App(ProfilesMixin, ProtocolMixin, QMainWindow):
             return False
 
     # -------------------------------------------------------------- recording
-    def _on_recorder_status(self, status, detail=None):
+    def _on_recorder_status(self, status, detail=None, token=None):
         def do():
+            if token is not None and token is not self._record_event_token:
+                return
             if self._is_paused() and status in ("progress", "recording"):
                 return
             if status == "loading_model":
                 _set_state(self.status_label, "dim",
-                           "Загрузка модели (при первом запуске этого размера — до нескольких минут)…")
+                           f"Загрузка {self._asr_short_label(self._pending_asr_engine)}…")
+            elif status == "asr_runtime":
+                self._asr_runtime_note = str(detail or "")
+                self.asr_runtime_status.setText(self._asr_runtime_note)
+                self.asr_runtime_status.setVisible(bool(self._asr_runtime_note))
+                self._update_engine_footer()
             elif status == "creating_doc":
                 _set_state(self.status_label, "dim", "Создание документа в Google Docs…")
             elif status == "doc_error":
@@ -1178,6 +1493,13 @@ class App(ProfilesMixin, ProtocolMixin, QMainWindow):
         here: a missing model, no source, a device that will not open and a
         microphone that is already dead all used to surface only as a transcript
         that never filled in."""
+        if self._asr_busy_reason():
+            self._info("Подождите", self._asr_busy_reason())
+            return
+        selected = self._selected_asr_engine()
+        if not selected or not engine_available(selected):
+            self._check_models()
+            return
         mic_idx = self._device_index("mic")
         loop_idx = self._device_index("loop")
         if mic_idx is None and loop_idx is None:
@@ -1185,13 +1507,13 @@ class App(ProfilesMixin, ProtocolMixin, QMainWindow):
                 "Источники не выбраны",
                 "В настройках дважды кликните по устройству в списке, чтобы "
                 "выбрать его.\n\nВыбранное помечается заполненной станцией.")
-            self._go(3)
+            self._go_sources_settings()
             return
 
-        if not engine_available():
-            self._check_models()  # Offer an explicit retry without restarting the application.
-            return
-
+        self._pending_asr_engine = selected
+        self._asr_runtime_note = ""
+        self.asr_runtime_status.hide()
+        self._update_engine_footer()
         self._pending_device_keys = self._selected_device_keys()
         self.warn_banner.clear()
         self._set_rec_mode("starting")
@@ -1244,25 +1566,27 @@ class App(ProfilesMixin, ProtocolMixin, QMainWindow):
         _set_state(self.edit_hint, "dim", HINT_PARTIAL)
 
         self._rec_profile = profiles.active()
+        token = self._record_event_token = object()
         self.recorder = Recorder(
             mic_index=mic_idx,
             loopback_index=loop_idx,
             expected_devices=self._pending_device_keys,
+            engine_id=self._pending_asr_engine,
             recording_profile_id=self._rec_profile["id"],
             recording_local_only=settings.local_only(),
             recording_doc_id=google_docs.doc_id_from_link(self._rec_profile.get("shared_doc", "")),
             use_google_docs=bool(self._rec_profile.get("live_doc")) and not settings.local_only(),
             responsiveness=self._responsiveness(),
             live_words=self.live_toggle.isChecked(),
-            on_event=self._on_transcript_event,
-            on_status=self._on_recorder_status,
+            on_event=lambda kind, payload: self._on_transcript_event(kind, payload, token),
+            on_status=lambda status, detail=None: self._on_recorder_status(status, detail, token),
         )
         self.recorder.start()
         self._started_at = datetime.now()
         self._paused_total = 0.0
         self._paused_since = None
         self.proto_banner.clear()
-        self.diagram.set_name("mic", settings.host_name())
+        self.diagram.set_name("mic", _mic_speaker_name())
         self.diagram.start()
         self.path_label.setText("")
         self._set_rec_mode("recording")
@@ -1270,18 +1594,70 @@ class App(ProfilesMixin, ProtocolMixin, QMainWindow):
 
     def _update_draft_label(self):
         rec = self.recorder
-        if rec is None or self.rec.mode() == "idle":
-            _set_state(self.draft_label, "dim", "")
-        elif not rec.live_words:
-            _set_state(self.draft_label, "warn",
-                       "серый текст выключен (Настройки → «Показывать слова сразу»)")
-        elif self._is_paused():
-            _set_state(self.draft_label, "dim", "пауза")
-        elif rec.draft_state == "busy":
-            _set_state(self.draft_label, "warn",
-                       "серый текст приостановлен: распознавание отстаёт")
-        else:
-            _set_state(self.draft_label, "dim", "серый текст включён")
+        mode = self.rec.mode()
+        selected = (getattr(rec, "engine_id", None) if rec and mode != "idle"
+                    else self._selected_asr_engine())
+        titles = {"mic": "Мой микрофон", "loopback": "Собеседники"}
+        versions = ({"mic": "v3 → v4", "loopback": "v3 → v3"} if selected == "hybrid"
+                    else {"mic": "v4", "loopback": "v4"} if selected == "gigaam-v4-e2e"
+                    else {"mic": "v3", "loopback": "v3"} if selected == "gigaam-v3-e2e"
+                    else {})
+        global_text = "Не запущено"
+        global_state = "dim"
+        if mode == "recording" and rec:
+            if self._is_paused():
+                global_text = "Пауза"
+            elif not rec.live_words:
+                global_text = "Выключен"
+                global_state = "warn"
+            else:
+                global_text = "Отдельные дорожки"
+        elif mode == "starting":
+            global_text = "Подготовка записи"
+        elif mode in ("draining", "stopping"):
+            global_text = "Завершение · только готовый текст"
+        _set_state(self.draft_label, global_state, global_text)
+
+        states = getattr(rec, "draft_states", {}) if rec else {}
+        for kind, title in titles.items():
+            suffix = versions.get(kind)
+            self.draft_titles[kind].setText(f"{title} · {suffix}" if suffix else title)
+            self.draft_titles[kind].setToolTip("Модель черновика → модель готового текста" if selected == "hybrid" else "Модель распознавания")
+            state, message, placeholder = "dim", "Ожидает записи", "Текст речи появится здесь"
+            if mode != "recording" or rec is None:
+                self._clear_partial(kind)
+                if mode == "starting":
+                    message = "Подготовка"
+                elif mode in ("draining", "stopping"):
+                    message = "Завершение"
+                elif (self.mic_choice if kind == "mic" else self.loop_choice) is None:
+                    message, placeholder = "Источник не выбран", "Выберите источник звука в настройках"
+            elif getattr(rec, "mic_index" if kind == "mic" else "loopback_index", None) is None:
+                self._clear_partial(kind)
+                message, placeholder = "Не записывается", "Источник не подключён для этой записи"
+            elif self._is_paused():
+                self._clear_partial(kind)
+                message, placeholder = "Пауза", "Запись приостановлена"
+            elif not rec.live_words:
+                self._clear_partial(kind)
+                state, message, placeholder = "warn", "Выключен", "Включите черновики перед следующей записью"
+            else:
+                draft_state = states.get(kind, rec.draft_state) if isinstance(states, dict) else rec.draft_state
+                if draft_state == "busy":
+                    self._clear_partial(kind)
+                    state, message, placeholder = "warn", "Очередь", "Приоритет у готового текста"
+                elif draft_state == "error":
+                    self._clear_partial(kind)
+                    state, message, placeholder = "bad", "Сбой", "Черновик недоступен; готовый текст отдельно"
+                elif draft_state == "off":
+                    self._clear_partial(kind)
+                    message, placeholder = "Выключен", "Черновик выключен"
+                elif self._draft_texts[kind]:
+                    state, message = "ok", "Черновик"
+                else:
+                    message, placeholder = "Ожидает речи", "Распознавание речи по этому каналу…"
+            _set_state(self.draft_statuses[kind], state, message)
+            self.draft_edits[kind].setPlaceholderText(placeholder)
 
     def _poll_levels(self):
         self._tick_timer()
@@ -1343,6 +1719,7 @@ class App(ProfilesMixin, ProtocolMixin, QMainWindow):
         if mode != "recording":
             self._reset_pause()
         self.pause_btn.setEnabled(mode == "recording")
+        self._sync_asr_controls()
 
     def _is_paused(self) -> bool:
         return self._paused_since is not None
@@ -1367,6 +1744,7 @@ class App(ProfilesMixin, ProtocolMixin, QMainWindow):
             self._paused_since = None
             self.pause_btn.set_paused(False)
             _set_state(self.status_label, "ok", "Идёт запись")
+        self._update_draft_label()
 
     def _install_shortcuts(self):
         """Ctrl+1…9 pick a profile, Ctrl+0 is the X switch, Ctrl+P pauses."""
@@ -1690,7 +2068,7 @@ class App(ProfilesMixin, ProtocolMixin, QMainWindow):
         self.summary_btn.setEnabled(have and not getattr(self, "_proto_running", False))
         self.open_summary_btn.setEnabled(bool(have and entry.get("summary_path")))
         self.open_summary_doc_btn.setEnabled(bool(have and entry.get("summary_doc_url")))
-        self.final_btn.setEnabled(have and self._final_cancel is None)
+        self.final_btn.setEnabled(have and not self._asr_busy_reason())
         if not have:
             self.sel_title.setText("Выберите запись")
             self.sel_meta.setText("Действия с записью появятся здесь.")
@@ -1702,8 +2080,11 @@ class App(ProfilesMixin, ProtocolMixin, QMainWindow):
         # The raw file only appears once the text has been corrected by hand,
         # so its presence is exactly "this one was edited".
         edited = stem.with_name(stem.name + "_исходный.txt").exists()
+        recorded_engine = entry.get("asr_engine")
+        model_note = ("  ·  " + self._asr_short_label(recorded_engine)
+                      if recorded_engine in dict(ENGINE_OPTIONS) else "")
         self.sel_meta.setText(f"{_date_text(entry['started_at'])}  ·  {_duration_text(entry)}"
-                              + ("  ·  правки внесены" if edited else ""))
+                              + model_note + ("  ·  правки внесены" if edited else ""))
         txt_path, _, _ = final_pass.final_paths(stem)
         self.final_exists.setText(
             "Чистовик уже есть — прежний сохранится как «…_чистовой_2.txt»."
@@ -1768,8 +2149,12 @@ class App(ProfilesMixin, ProtocolMixin, QMainWindow):
         if not entry:
             self._info("Не выбрано", "Выберите запись в списке.")
             return
-        if self._final_cancel is not None:
-            self._info("Уже идёт", "Чистовой проход уже выполняется.")
+        if self._asr_busy_reason():
+            self._info("Подождите", self._asr_busy_reason())
+            return
+        selected = self._selected_asr_engine()
+        if not selected or not engine_available(selected):
+            self._check_models()
             return
         stem = final_pass.stem_of(entry["local_path"])
         job = final_pass.FinalPassJob(stem, entry.get("title", ""), datetime.now())
@@ -1784,11 +2169,18 @@ class App(ProfilesMixin, ProtocolMixin, QMainWindow):
         self._start_final_pass(entry, self.diar_toggle.isChecked(), num)
 
     def _start_final_pass(self, entry, diarize, num_speakers):
+        if self._asr_busy_reason():
+            return
+        selected = self._selected_asr_engine()
+        if not selected or not engine_available(selected):
+            self._check_models()
+            return
+        self._final_asr_engine = selected
         self._final_cancel = threading.Event()
-        self.final_btn.setEnabled(False)
+        self._sync_asr_controls()
         self.final_cancel_btn.setEnabled(True)
         self.final_progress.setValue(0)
-        _set_state(self.final_status, "dim", "Запуск…")
+        _set_state(self.final_status, "dim", f"Запуск: {self._asr_short_label(selected)}…")
         cancel = self._final_cancel
 
         def work():
@@ -1796,7 +2188,7 @@ class App(ProfilesMixin, ProtocolMixin, QMainWindow):
                 job, turns = final_pass.rerun_for_session(
                     entry, on_progress=self._on_final_progress,
                     cancel=cancel, diarize=diarize,
-                    num_speakers=num_speakers)
+                    num_speakers=num_speakers, engine_id=selected)
             except final_pass.Cancelled:
                 self._post(lambda: self._final_done(None, None, "прервано"))
             except Exception as e:
@@ -1825,7 +2217,7 @@ class App(ProfilesMixin, ProtocolMixin, QMainWindow):
 
         def do():
             self.final_progress.setValue(int(pct))
-            _set_state(self.final_status, "dim", text)
+            _set_state(self.final_status, "dim", f"{self._asr_short_label(self._final_asr_engine)} · {text}")
         self._post(do)
 
     def _cancel_final(self):
@@ -1835,7 +2227,7 @@ class App(ProfilesMixin, ProtocolMixin, QMainWindow):
 
     def _final_done(self, job, turns, error):
         self._final_cancel = None
-        self.final_btn.setEnabled(self._selected_entry() is not None)
+        self._sync_asr_controls()
         self.final_cancel_btn.setEnabled(False)
         self._refresh_history()
         if error:
@@ -1846,7 +2238,7 @@ class App(ProfilesMixin, ProtocolMixin, QMainWindow):
             return
         self.final_progress.setValue(100)
         labels = final_pass.speaker_labels(turns)
-        note = f"Готово: {len(turns)} реплик"
+        note = f"{self._asr_short_label(self._final_asr_engine)} · Готово: {len(turns)} реплик"
         if job.diarization_note:
             note += f" · {job.diarization_note}"
         _set_state(self.final_status, "ok", note)
@@ -1970,13 +2362,13 @@ def main():
         try:
             import ctypes
             ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID(
-                "ProtokolSobraniya.App")
+                "ProtokolSobraniya.GigaAMHybrid")
         except Exception:
             pass
     QGuiApplication.setHighDpiScaleFactorRoundingPolicy(
         Qt.HighDpiScaleFactorRoundingPolicy.PassThrough)
     app = QApplication(sys.argv)
-    app.setApplicationName("Протокол собрания")
+    app.setApplicationName("Автопротокол 4.0 · GigaAM Hybrid")
     theme.resolve_fonts()
     app.setFont(theme.ui_font(10.5))
     app.setStyleSheet(theme.stylesheet())

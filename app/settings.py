@@ -94,19 +94,64 @@ def set_live_words(on: bool):
     save({LIVE_WORDS_KEY: bool(on)})
 
 
+# Missing selection defaults to Hybrid in 4.0; an explicitly unknown model is an
+# error, not a silent fallback to a different engine.
+ASR_ENGINE_KEY = "asr_engine"
+ASR_V3 = "gigaam-v3-e2e"
+ASR_V4 = "gigaam-v4-e2e"
+ASR_HYBRID = "hybrid"
+ASR_ENGINES = (ASR_V3, ASR_V4, ASR_HYBRID)
+
+
+def resolve_asr_engine(engine_id=None) -> str:
+    value = load().get(ASR_ENGINE_KEY, ASR_HYBRID) if engine_id is None else engine_id
+    if value not in ASR_ENGINES:
+        raise ValueError(f"Неизвестная модель распознавания: {value!r}. Выберите GigaAM v3, v4 или Hybrid.")
+    return value
+
+
+def asr_engine() -> str:
+    return resolve_asr_engine()
+
+
+def set_asr_engine(engine_id):
+    if engine_id not in ASR_ENGINES:
+        raise ValueError(f"Неизвестная модель распознавания: {engine_id!r}")
+    save({ASR_ENGINE_KEY: engine_id})
+
+
 THREADS_KEY = "cpu_threads"
+THREADS_V4_KEY = "cpu_threads_v4"
+THREADS_HYBRID_KEY = "cpu_threads_hybrid"
 
 
-def cpu_threads() -> int:
-    """0 means "not measured yet" - the engine then picks a careful default."""
+def _threads_key(engine_id=None):
+    return {
+        ASR_V3: THREADS_KEY,
+        ASR_V4: THREADS_V4_KEY,
+        ASR_HYBRID: THREADS_HYBRID_KEY,
+    }[resolve_asr_engine(engine_id)]
+
+
+def cpu_threads(engine_id=None) -> int:
+    """0 means not measured yet, independently for v3 and v4."""
+    key = _threads_key(engine_id)
     try:
-        return max(0, int(load().get(THREADS_KEY, 0)))
+        return max(0, int(load().get(key, 0)))
     except (TypeError, ValueError):
         return 0
 
 
-def set_cpu_threads(n: int):
-    save({THREADS_KEY: max(0, int(n))})
+def set_cpu_threads(n: int, engine_id=None):
+    save({_threads_key(engine_id): max(0, int(n))})
+
+
+ASR_RUST_KEY = "asr_rust_verified"
+
+
+def use_verified_rust() -> bool:
+    """Enable native runtime only after a local parity and safety check."""
+    return load().get(ASR_RUST_KEY, True) is True
 
 
 LOCAL_ONLY_KEY = "local_only"
@@ -114,7 +159,7 @@ LOCAL_ONLY_KEY = "local_only"
 
 def local_only() -> bool:
     """The "X" switch: nothing goes to Google, the work stays on this computer."""
-    return bool(load().get(LOCAL_ONLY_KEY, False))
+    return bool(load().get(LOCAL_ONLY_KEY, True))
 
 
 def set_local_only(on: bool):

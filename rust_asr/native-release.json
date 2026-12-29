@@ -1,0 +1,8 @@
+{
+  "tag": "v1.13.8",
+  "name": "sherpa-onnx-v1.13.8-win-x64-shared-MT-Release-lib.tar.bz2",
+  "size": 8032957,
+  "reported_sha": "sha256:b8eedf41bd6d3779218887b48367bb7a3ece5aaa7667f01f69ee823a12b0a9e7",
+  "local_digest": "sha256:b8eedf41bd6d3779218887b48367bb7a3ece5aaa7667f01f69ee823a12b0a9e7",
+  "url": "https://github.com/k2-fsa/sherpa-onnx/releases/download/v1.13.8/sherpa-onnx-v1.13.8-win-x64-shared-MT-Release-lib.tar.bz2"
+}

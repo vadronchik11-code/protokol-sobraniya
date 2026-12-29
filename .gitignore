@@ -55,3 +55,19 @@ preset_profile.json
 *.sqlite3-wal
 *.sqlite3-shm
 .dot-qa-*/
+
+# Hybrid experiment: the audit folder includes private real meeting transcripts.
+dot-audit/
+.venv-stream/
+experimental_stream/official-rnnt/
+experimental_stream/hf/
+experimental_stream/fixtures/
+experimental_stream/*.json
+experimental_stream/*.log
+rust_asr/.cargo-local/
+rust_asr/.build-sdk/
+rust_asr/.native-archives/
+rust_asr/target/
+rust_asr/bin/
+rust_asr/*.log
+rust_asr/parity.json
